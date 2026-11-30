@@ -147,7 +147,7 @@ function handleLine(cfg: BridgeConfig, line: string): void {
       return;
     case "tools/list":
       write({ id: msg.id, result: { tools: MCP_TOOLS } });
-      setImmediate(loadHttp);
+      setImmediate(() => void loadHttp());
       return;
     default:
       void forward(cfg, msg, line);
