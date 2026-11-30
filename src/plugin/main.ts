@@ -61,6 +61,7 @@ export default class ObsidianExcalidrawMcpPlugin
       },
     });
 
+    // Let the app finish opening first; no MCP client needs the bridge sooner.
     this.app.workspace.onLayoutReady(() => {
       if (this.settings.autoStart) {
         void this.startBridge();

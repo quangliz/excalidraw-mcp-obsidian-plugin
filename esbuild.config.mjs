@@ -62,13 +62,7 @@ const buildMcp = async () => {
     target: "es2022",
     sourcemap: false,
     logLevel: "info",
-    banner: {
-      js: [
-        "#!/usr/bin/env node",
-        'import { createRequire as __bundleCreateRequire } from "node:module";',
-        "const require = __bundleCreateRequire(import.meta.url);",
-      ].join("\n"),
-    },
+    banner: { js: "#!/usr/bin/env node" },
     external: nodeBuiltins,
   });
   chmodSync(outfile, 0o755);
