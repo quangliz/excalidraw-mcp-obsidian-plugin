@@ -183,6 +183,7 @@ interface ExcalidrawAutomateApi {
   targetView: ExcalidrawViewLike | null;
   style: Record<string, unknown>;
   canvas: { theme?: string; viewBackgroundColor?: string };
+  elementsDict?: Record<string, RawExcalidrawElement>;
   setView(view?: unknown, show?: boolean): ExcalidrawViewLike | null;
   clear(): void;
   reset(): void;
@@ -220,7 +221,7 @@ interface ExcalidrawAutomateApi {
     formatting?: Record<string, unknown>,
     id?: string,
   ): string;
-  addFrame(x: number, y: number, w: number, h: number, name?: string): string;
+  addFrame(x: number, y: number, w: number, h: number, name?: string, id?: string): string;
   addMermaid(diagram: string, groupElements?: boolean): Promise<string[] | string>;
   moveViewElementToZIndex(elementId: string, newZIndex: number): void;
   createPNG(
@@ -423,9 +424,16 @@ function isTFile(file: TAbstractFile | null): file is TFile {
   return Boolean(file && "extension" in file && !("children" in file));
 }
 
+function resolveCanvasTheme(ea: ExcalidrawAutomateApi): "dark" | "light" {
+  const api = ea.getExcalidrawAPI?.() ?? ea.targetView?.excalidrawAPI;
+  const theme = api?.getAppState?.()?.theme ?? ea.canvas?.theme;
+  return theme === "dark" ? "dark" : "light";
+}
+
 function resetEaStyle(ea: ExcalidrawAutomateApi): void {
+  const defaultStrokeColor = resolveCanvasTheme(ea) === "dark" ? "#ffffff" : "#000000";
   Object.assign(ea.style, {
-    strokeColor: "#000000",
+    strokeColor: defaultStrokeColor,
     backgroundColor: "transparent",
     angle: 0,
     fillStyle: "hachure",
@@ -734,7 +742,19 @@ export class ObsidianEaAdapter implements EaAdapter {
           width ?? 400,
           height ?? 300,
           spec.label?.text ?? spec.text,
+          spec.id,
         );
+        if (spec.id && primaryId !== spec.id) {
+          const frameEl = ea.getElement(primaryId);
+          if (frameEl) {
+            frameEl.id = spec.id;
+            if (ea.elementsDict && typeof ea.elementsDict === "object") {
+              ea.elementsDict[spec.id] = frameEl;
+              delete ea.elementsDict[primaryId];
+            }
+            primaryId = spec.id;
+          }
+        }
         break;
       }
       case "text": {
@@ -783,7 +803,8 @@ export class ObsidianEaAdapter implements EaAdapter {
         );
     }
 
-    const primaryEl = ea.getElement(primaryId);
+    const primaryEl =
+      ea.getElement(primaryId) ?? ea.getElements?.().find((el) => el.id === primaryId);
     if (primaryEl) {
       applyDirectElementFields(primaryEl, mergedStyle, {
         frameId: spec.frameId,
@@ -929,7 +950,7 @@ export class ObsidianEaAdapter implements EaAdapter {
           customData: patch.customData,
         });
 
-        // Keep bound text shifted if shape moved
+        // Keep bound text positioned and sized with its container shape
         const dx = el.x - prevX;
         const dy = el.y - prevY;
         const dw = el.width - prevW;
@@ -939,49 +960,84 @@ export class ObsidianEaAdapter implements EaAdapter {
             if (ref.type === "text") {
               const boundText = ea.getElement(ref.id);
               if (boundText) {
-                boundText.x += dx + dw / 2;
-                boundText.y += dy + dh / 2;
+                if (dw !== 0) {
+                  if (prevW <= 0 || boundText.width >= prevW) {
+                    boundText.width = el.width;
+                    boundText.x = el.x;
+                  } else {
+                    const scaleX = el.width / prevW;
+                    const relX = (boundText.x - prevX) / prevW;
+                    boundText.width = Math.min(el.width, Math.max(1, boundText.width * scaleX));
+                    boundText.x = el.x + relX * el.width;
+                  }
+                } else if (dx !== 0) {
+                  boundText.x += dx;
+                }
+
+                if (dh !== 0) {
+                  if (prevH <= 0 || boundText.height >= prevH) {
+                    boundText.height = el.height;
+                    boundText.y = el.y;
+                  } else {
+                    const scaleY = el.height / prevH;
+                    const relY = (boundText.y - prevY) / prevH;
+                    boundText.height = Math.min(el.height, Math.max(1, boundText.height * scaleY));
+                    boundText.y = el.y + relY * el.height;
+                  }
+                } else if (dy !== 0) {
+                  boundText.y += dy;
+                }
               }
             }
           }
         }
 
-        if (patch.text !== undefined) {
-          if (el.type === "text") {
+        if (el.type === "text") {
+          if (patch.text !== undefined) {
             el.text = patch.text;
             el.rawText = patch.text;
             el.originalText = patch.text;
-          } else {
-            const textRef = el.boundElements?.find((ref) => ref.type === "text");
-            const boundText = textRef ? ea.getElement(textRef.id) : undefined;
-            if (boundText) {
+          }
+        } else {
+          const textRef = el.boundElements?.find((ref) => ref.type === "text");
+          const boundText = textRef ? ea.getElement(textRef.id) : undefined;
+          if (boundText) {
+            if (patch.text !== undefined) {
               boundText.text = patch.text;
               boundText.rawText = patch.text;
               boundText.originalText = patch.text;
-              if (mergedStyle.fontSize !== undefined) boundText.fontSize = mergedStyle.fontSize;
-              if (mergedStyle.fontFamily !== undefined) {
-                boundText.fontFamily = mergedStyle.fontFamily;
-              }
-            } else {
-              resetEaStyle(ea);
-              ea.style.fontSize = mergedStyle.fontSize ?? 20;
-              if (mergedStyle.strokeColor !== undefined) {
-                ea.style.strokeColor = mergedStyle.strokeColor;
-              }
-              const newTextId = ea.addText(el.x, el.y, patch.text, {
-                textAlign: mergedStyle.textAlign ?? "center",
-                textVerticalAlign: mergedStyle.verticalAlign ?? "middle",
-                width: el.width,
-                height: el.height,
-              });
-              const newTextEl = ea.getElement(newTextId);
-              if (newTextEl) {
-                newTextEl.containerId = el.id;
-                newTextEl.textAlign = mergedStyle.textAlign ?? "center";
-                newTextEl.verticalAlign = mergedStyle.verticalAlign ?? "middle";
-              }
-              el.boundElements = [...(el.boundElements ?? []), { id: newTextId, type: "text" }];
             }
+            if (mergedStyle.fontSize !== undefined) boundText.fontSize = mergedStyle.fontSize;
+            if (mergedStyle.fontFamily !== undefined) boundText.fontFamily = mergedStyle.fontFamily;
+            if (mergedStyle.textAlign !== undefined) boundText.textAlign = mergedStyle.textAlign;
+            if (mergedStyle.verticalAlign !== undefined) {
+              boundText.verticalAlign = mergedStyle.verticalAlign;
+            }
+            if (mergedStyle.strokeColor !== undefined) {
+              boundText.strokeColor = mergedStyle.strokeColor;
+            }
+          } else if (patch.text !== undefined) {
+            resetEaStyle(ea);
+            ea.style.fontSize = mergedStyle.fontSize ?? 20;
+            if (mergedStyle.fontFamily !== undefined) {
+              ea.style.fontFamily = mergedStyle.fontFamily;
+            }
+            if (mergedStyle.strokeColor !== undefined) {
+              ea.style.strokeColor = mergedStyle.strokeColor;
+            }
+            const newTextId = ea.addText(el.x, el.y, patch.text, {
+              textAlign: mergedStyle.textAlign ?? "center",
+              textVerticalAlign: mergedStyle.verticalAlign ?? "middle",
+              width: el.width,
+              height: el.height,
+            });
+            const newTextEl = ea.getElement(newTextId);
+            if (newTextEl) {
+              newTextEl.containerId = el.id;
+              newTextEl.textAlign = mergedStyle.textAlign ?? "center";
+              newTextEl.verticalAlign = mergedStyle.verticalAlign ?? "middle";
+            }
+            el.boundElements = [...(el.boundElements ?? []), { id: newTextId, type: "text" }];
           }
         }
 
@@ -1052,6 +1108,7 @@ export class ObsidianEaAdapter implements EaAdapter {
   }> {
     const { ea, filePath } = this.resolveView(input.filePath);
     ea.reset();
+    resetEaStyle(ea);
 
     try {
       const viewElements = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
@@ -1119,6 +1176,8 @@ export class ObsidianEaAdapter implements EaAdapter {
         });
         const labelEl = ea.getElement(labelId);
         if (labelEl) {
+          labelEl.x = midX - labelEl.width / 2;
+          labelEl.y = midY - labelEl.height / 2;
           labelEl.containerId = arrowId;
           labelEl.textAlign = "center";
           labelEl.verticalAlign = "middle";

@@ -1,6 +1,7 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { BridgeServer } from "../src/plugin/bridge-server.ts";
+import { buildAntidianMcpServerDescriptor } from "../src/plugin/companion-descriptor.ts";
 import { collectBoundElementClosure, ObsidianEaAdapter } from "../src/plugin/ea-adapter.ts";
 import { createBridgeHandlers } from "../src/plugin/handlers.ts";
 
@@ -705,28 +706,157 @@ describe("bridge server and handlers", () => {
     const clearJson = await clearNoConfirm.json();
     assert.equal(clearJson.result.isError, true);
   });
+
+  it("delete_elements runs analyzeLayout and returns disconnected_arrow warnings over HTTP and /mcp", async () => {
+    const adapter = createMockAdapter([
+      { id: "n1", type: "rectangle", x: 0, y: 0, width: 140, height: 60 },
+      { id: "n2", type: "rectangle", x: 300, y: 0, width: 140, height: 60 },
+      {
+        id: "arr-1",
+        type: "arrow",
+        x: 140,
+        y: 30,
+        width: 160,
+        height: 0,
+        points: [
+          [0, 0],
+          [160, 0],
+        ],
+        startBinding: { elementId: "n1" },
+        endBinding: { elementId: "n2" },
+      },
+    ]);
+    const { baseUrl } = await startTestServer(adapter);
+
+    const mcpRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: {
+          name: "delete_elements",
+          arguments: { ids: ["n2"] },
+        },
+      }),
+    });
+    assert.equal(mcpRes.status, 200);
+    const mcpJson = await mcpRes.json();
+    const payload = JSON.parse(mcpJson.result.content[0].text);
+    assert.deepEqual(payload.deletedIds, ["n2"]);
+    assert.ok(Array.isArray(payload.warnings));
+    assert.ok(Array.isArray(payload.layoutWarnings));
+    assert.ok(
+      payload.layoutWarnings.some(
+        (w) => w.type === "disconnected_arrow" && w.elementIds.includes("arr-1"),
+      ),
+    );
+  });
+
+  it("handles JSON-RPC 2.0 batch arrays on POST /mcp", async () => {
+    const adapter = createMockAdapter([
+      { id: "b1", type: "rectangle", x: 0, y: 0, width: 120, height: 60 },
+    ]);
+    const { baseUrl } = await startTestServer(adapter);
+
+    // Mixed batch: requests + notification -> 200 JSON array of request responses only
+    const mixedRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+        { jsonrpc: "2.0", id: 2, method: "ping" },
+        {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "get_elements", arguments: {} },
+        },
+      ]),
+    });
+    assert.equal(mixedRes.status, 200);
+    const mixedBody = await mixedRes.json();
+    assert.ok(Array.isArray(mixedBody));
+    assert.equal(mixedBody.length, 3);
+    assert.equal(mixedBody[0].id, 1);
+    assert.equal(mixedBody[0].result.serverInfo.name, "excalidraw");
+    assert.equal(mixedBody[1].id, 2);
+    assert.deepEqual(mixedBody[1].result, {});
+    assert.equal(mixedBody[2].id, 3);
+    const getElsPayload = JSON.parse(mixedBody[2].result.content[0].text);
+    assert.equal(getElsPayload.count, 1);
+
+    // Notification-only batch -> 202 with empty body
+    const notifBatchRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+        { jsonrpc: "2.0", method: "notifications/cancelled", params: {} },
+      ]),
+    });
+    assert.equal(notifBatchRes.status, 202);
+    assert.equal(await notifBatchRes.text(), "");
+
+    // Empty batch [] -> 400 Invalid Request (-32600)
+    const emptyBatchRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([]),
+    });
+    assert.equal(emptyBatchRes.status, 400);
+    const emptyBatchBody = await emptyBatchRes.json();
+    assert.equal(emptyBatchBody.error.code, -32600);
+
+    // Batch with an invalid item + valid request -> 200 array with -32600 and valid result
+    const partialInvalidRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([42, { jsonrpc: "2.0", id: "ok", method: "ping" }]),
+    });
+    assert.equal(partialInvalidRes.status, 200);
+    const partialInvalidBody = await partialInvalidRes.json();
+    assert.equal(partialInvalidBody.length, 2);
+    assert.equal(partialInvalidBody[0].error.code, -32600);
+    assert.equal(partialInvalidBody[1].id, "ok");
+    assert.deepEqual(partialInvalidBody[1].result, {});
+  });
 });
 
 describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
-  function createRealisticEaEnv(initialViewElements = []) {
+  function createRealisticEaEnv(initialViewElements = [], options = {}) {
     let viewElements = initialViewElements.map((el) => structuredClone(el));
     let seq = 1;
     let elementsDict = {};
     let imagesDict = {};
+    const theme = options.theme ?? "light";
+
+    const excalidrawAPI = options.useAppStateTheme
+      ? { getAppState: () => ({ theme }) }
+      : null;
 
     const view = {
       file: { path: "Drawings/board.excalidraw.md", basename: "board" },
       getViewType: () => "excalidraw",
+      ...(excalidrawAPI ? { excalidrawAPI } : {}),
     };
 
     const ea = {
       targetView: null,
+      get elementsDict() {
+        return elementsDict;
+      },
       style: {
         strokeColor: "#000000",
         backgroundColor: "transparent",
         fontSize: 20,
       },
-      canvas: { theme: "light", viewBackgroundColor: "#ffffff" },
+      canvas: {
+        theme: options.useAppStateTheme ? undefined : theme,
+        viewBackgroundColor: theme === "dark" ? "#121212" : "#ffffff",
+      },
       setView(target) {
         this.targetView = target === null ? null : view;
         return this.targetView;
@@ -783,6 +913,21 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
         };
         return eid;
       },
+      // Mirrors real ExcalidrawAutomate.addFrame(x, y, w, h, name) which ignores an id parameter
+      addFrame(x, y, width, height, name) {
+        const eid = `frame-${seq++}`;
+        elementsDict[eid] = {
+          id: eid,
+          type: "frame",
+          x,
+          y,
+          width,
+          height,
+          name,
+          strokeColor: this.style.strokeColor,
+        };
+        return eid;
+      },
       addText(x, y, text, formatting = {}, id) {
         const eid = id ?? `text-${seq++}`;
         elementsDict[eid] = {
@@ -795,6 +940,7 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
           text,
           rawText: text,
           fontSize: this.style.fontSize,
+          strokeColor: this.style.strokeColor,
         };
         return eid;
       },
@@ -808,6 +954,7 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
           width: points[points.length - 1][0] - points[0][0],
           height: points[points.length - 1][1] - points[0][1],
           points: points.map(([px, py]) => [px - points[0][0], py - points[0][1]]),
+          strokeColor: this.style.strokeColor,
           startBinding: formatting.startObjectId
             ? { elementId: formatting.startObjectId }
             : null,
@@ -830,7 +977,7 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
         viewElements = updated;
         return true;
       },
-      getExcalidrawAPI: () => null,
+      getExcalidrawAPI: () => excalidrawAPI,
       getViewSelectedElements: () => [],
     };
 
@@ -919,5 +1066,208 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
     assert.equal(boundText.fontSize, 18);
     assert.equal(s1.boundElements[0].id, boundText.id);
     assert.equal(s2.x, 300);
+  });
+
+  it("resizes bound text dimensions and applies textAlign, verticalAlign, and strokeColor on updateElements", async () => {
+    const env = createRealisticEaEnv([
+      {
+        id: "box-full",
+        type: "rectangle",
+        x: 100,
+        y: 50,
+        width: 160,
+        height: 80,
+        boundElements: [{ id: "txt-full", type: "text" }],
+      },
+      {
+        id: "txt-full",
+        type: "text",
+        x: 100,
+        y: 50,
+        width: 160,
+        height: 80,
+        text: "Old",
+        textAlign: "center",
+        verticalAlign: "middle",
+        strokeColor: "#000000",
+        containerId: "box-full",
+      },
+      {
+        id: "box-pad",
+        type: "rectangle",
+        x: 0,
+        y: 0,
+        width: 160,
+        height: 80,
+        boundElements: [{ id: "txt-pad", type: "text" }],
+      },
+      {
+        id: "txt-pad",
+        type: "text",
+        x: 10,
+        y: 10,
+        width: 140,
+        height: 60,
+        text: "Padded",
+        textAlign: "center",
+        verticalAlign: "middle",
+        strokeColor: "#000000",
+        containerId: "box-pad",
+      },
+    ]);
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+
+    // Resize + update text & styles on box-full, and update only alignment/color + resize on box-pad
+    await adapter.updateElements({
+      updates: [
+        {
+          id: "box-full",
+          x: 120,
+          y: 60,
+          width: 240,
+          height: 120,
+          text: "Updated",
+          textAlign: "left",
+          verticalAlign: "top",
+          strokeColor: "#1971c2",
+          fontSize: 24,
+          fontFamily: 2,
+        },
+        {
+          id: "box-pad",
+          width: 80,
+          height: 40,
+          textAlign: "right",
+          verticalAlign: "bottom",
+          strokeColor: "#e03131",
+        },
+      ],
+    });
+
+    const viewEls = env.getViewElements();
+    const txtFull = viewEls.find((e) => e.id === "txt-full");
+    assert.equal(txtFull.x, 120);
+    assert.equal(txtFull.y, 60);
+    assert.equal(txtFull.width, 240);
+    assert.equal(txtFull.height, 120);
+    assert.equal(txtFull.text, "Updated");
+    assert.equal(txtFull.textAlign, "left");
+    assert.equal(txtFull.verticalAlign, "top");
+    assert.equal(txtFull.strokeColor, "#1971c2");
+    assert.equal(txtFull.fontSize, 24);
+    assert.equal(txtFull.fontFamily, 2);
+
+    const txtPad = viewEls.find((e) => e.id === "txt-pad");
+    assert.equal(txtPad.x, 5);
+    assert.equal(txtPad.y, 5);
+    assert.equal(txtPad.width, 70);
+    assert.equal(txtPad.height, 30);
+    assert.equal(txtPad.text, "Padded");
+    assert.equal(txtPad.textAlign, "right");
+    assert.equal(txtPad.verticalAlign, "bottom");
+    assert.equal(txtPad.strokeColor, "#e03131");
+  });
+
+  it("respects spec.id when creating frame elements", async () => {
+    const env = createRealisticEaEnv();
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+
+    const res = await adapter.createElements({
+      elements: [
+        {
+          id: "frame-architecture",
+          type: "frame",
+          x: 20,
+          y: 30,
+          width: 500,
+          height: 360,
+          text: "Backend",
+        },
+      ],
+    });
+
+    assert.deepEqual(res.createdIds, ["frame-architecture"]);
+    const frame = env.getViewElements().find((e) => e.id === "frame-architecture");
+    assert.ok(frame);
+    assert.equal(frame.type, "frame");
+    assert.equal(frame.width, 500);
+    assert.equal(frame.height, 360);
+  });
+
+  it("centers arrow labels by text dimensions and uses theme-aware default strokeColor", async () => {
+    const darkEnv = createRealisticEaEnv(
+      [
+        { id: "src", type: "rectangle", x: 0, y: 0, width: 100, height: 60 },
+        { id: "dst", type: "rectangle", x: 300, y: 0, width: 100, height: 60 },
+      ],
+      { theme: "dark", useAppStateTheme: true },
+    );
+    const darkAdapter = new ObsidianEaAdapter(darkEnv.app, () => "active", () => darkEnv.ea);
+
+    const created = await darkAdapter.createElements({
+      elements: [{ id: "dark-box", type: "rectangle", x: 0, y: 120, width: 120, height: 60 }],
+    });
+    const darkBox = created.createdElements.find((e) => e.id === "dark-box");
+    assert.equal(darkBox.strokeColor, "#ffffff");
+
+    const conn = await darkAdapter.connectElements({
+      fromId: "src",
+      toId: "dst",
+      label: "HTTP",
+    });
+    const arrow = darkEnv.getViewElements().find((e) => e.id === conn.arrowId);
+    const label = darkEnv.getViewElements().find((e) => e.id === conn.labelId);
+    assert.ok(arrow);
+    assert.ok(label);
+    assert.equal(arrow.strokeColor, "#ffffff");
+    assert.equal(label.strokeColor, "#ffffff");
+
+    // startPoint = [104, 30], endPoint = [296, 30] -> midX = 200, midY = 30
+    // label width = 100, height = 25 -> centered at x = 150, y = 17.5
+    assert.equal(label.x + label.width / 2, 200);
+    assert.equal(label.y + label.height / 2, 30);
+    assert.equal(label.x, 150);
+    assert.equal(label.y, 17.5);
+  });
+});
+
+describe("Antidian companion descriptor (getAntidianMcpServer)", () => {
+  it("returns stopped server metadata instead of null when bridge is stopped", () => {
+    const stopped = buildAntidianMcpServerDescriptor({
+      running: false,
+      host: "127.0.0.1",
+      port: 27129,
+      authToken: "secret-tok",
+      description: "Excalidraw MCP bridge",
+      version: "0.2.4",
+      error: "EADDRINUSE",
+    });
+    assert.deepEqual(stopped, {
+      name: "excalidraw",
+      url: "http://127.0.0.1:27129/mcp",
+      headers: [{ name: "Authorization", value: "Bearer secret-tok" }],
+      description: "Excalidraw MCP bridge",
+      version: "0.2.4",
+      running: false,
+      status: "stopped",
+      error: "EADDRINUSE",
+    });
+
+    const running = buildAntidianMcpServerDescriptor({
+      running: true,
+      host: "127.0.0.1",
+      port: 27129,
+      authToken: "",
+      description: "Excalidraw MCP bridge",
+      version: "0.2.4",
+    });
+    assert.deepEqual(running, {
+      name: "excalidraw",
+      url: "http://127.0.0.1:27129/mcp",
+      description: "Excalidraw MCP bridge",
+      version: "0.2.4",
+      running: true,
+      status: "running",
+    });
   });
 });

@@ -1,6 +1,10 @@
 import { Notice, Plugin } from "obsidian";
 import { DEFAULT_BRIDGE_HOST } from "../shared/protocol.ts";
 import { BridgeServer } from "./bridge-server.ts";
+import {
+  buildAntidianMcpServerDescriptor,
+  type AntidianMcpServerDescriptor,
+} from "./companion-descriptor.ts";
 import { ObsidianEaAdapter } from "./ea-adapter.ts";
 import { createBridgeHandlers } from "./handlers.ts";
 import {
@@ -99,27 +103,17 @@ export default class ObsidianExcalidrawMcpPlugin
     };
   }
 
-  getAntidianMcpServer(): {
-    name: string;
-    url: string;
-    headers?: Array<{ name: string; value: string }>;
-    description?: string;
-    version?: string;
-  } | null {
-    const addr = this.bridgeServer?.getAddress();
-    if (!this.bridgeServer?.isRunning() || !addr) {
-      return null;
-    }
-    const token = this.settings.authToken.trim();
-    return {
-      name: "excalidraw",
-      url: `http://${addr.host}:${addr.port}/mcp`,
-      ...(token
-        ? { headers: [{ name: "Authorization", value: `Bearer ${token}` }] }
-        : {}),
+  getAntidianMcpServer(): AntidianMcpServerDescriptor {
+    const status = this.getBridgeStatus();
+    return buildAntidianMcpServerDescriptor({
+      running: status.running,
+      host: status.host,
+      port: status.port,
+      authToken: this.settings.authToken,
       description: this.manifest.description,
       version: this.manifest.version,
-    };
+      error: status.error,
+    });
   }
 
   async startBridge(): Promise<void> {
