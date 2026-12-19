@@ -1232,6 +1232,48 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
     assert.equal(frame.height, 360);
   });
 
+  it("keeps a frame's spec.id so children in the same batch land inside it", async () => {
+    const env = createRealisticEaEnv();
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+
+    const res = await adapter.createElements({
+      elements: [
+        // A child listed before its frame must still resolve to it.
+        { id: "early", type: "text", x: 40, y: 50, text: "Early", frameId: "frame1" },
+        { id: "frame1", type: "frame", x: 20, y: 30, width: 500, height: 360, text: "Backend" },
+        {
+          id: "api",
+          type: "rectangle",
+          x: 60,
+          y: 80,
+          width: 140,
+          height: 70,
+          frameId: "frame1",
+          label: { text: "API" },
+        },
+        { id: "outside", type: "rectangle", x: 700, y: 30, width: 100, height: 60 },
+      ],
+    });
+
+    assert.ok(res.createdIds.includes("frame1"));
+    const viewEls = env.getViewElements();
+    const frames = viewEls.filter((e) => e.type === "frame");
+    assert.deepEqual(
+      frames.map((e) => e.id),
+      ["frame1"],
+      "the frame must keep its id, not a random EA id",
+    );
+
+    const api = viewEls.find((e) => e.id === "api");
+    const apiLabelId = api.boundElements.find((ref) => ref.type === "text").id;
+    const children = viewEls.filter((e) => e.frameId === "frame1").map((e) => e.id);
+    assert.deepEqual(children.sort(), ["api", apiLabelId, "early"].sort());
+    assert.equal(viewEls.find((e) => e.id === "outside").frameId, undefined);
+
+    const closure = collectBoundElementClosure(res.allElements, ["frame1"]);
+    assert.deepEqual([...closure].sort(), ["api", apiLabelId, "early", "frame1"].sort());
+  });
+
   it("centers arrow labels by text dimensions and keeps the light-theme default strokeColor in dark theme", async () => {
     const darkEnv = createRealisticEaEnv(
       [
