@@ -310,9 +310,24 @@ export function collectBoundElementClosure(
   seedIds: Iterable<string>,
 ): Set<string> {
   const byId = new Map<string, ElementSnapshot>();
+  // Children of each element, in scene order: elements it contains
+  // (`containerId`) and, for frames, elements inside it (`frameId`).
+  const children = new Map<string, { id: string; viaFrame: boolean }[]>();
+  const addChild = (parentId: string, id: string, viaFrame: boolean) => {
+    const list = children.get(parentId);
+    if (list) list.push({ id, viaFrame });
+    else children.set(parentId, [{ id, viaFrame }]);
+  };
   for (const el of elements) {
-    if (!el.isDeleted) {
-      byId.set(el.id, el);
+    if (el.isDeleted) continue;
+    byId.set(el.id, el);
+    if (el.containerId) {
+      addChild(el.containerId, el.id, false);
+    } else if (el.frameId) {
+      addChild(el.frameId, el.id, true);
+    }
+    if (el.containerId && el.frameId && el.frameId !== el.containerId) {
+      addChild(el.frameId, el.id, true);
     }
   }
 
@@ -326,8 +341,9 @@ export function collectBoundElementClosure(
     }
   }
 
-  while (queue.length > 0) {
-    const currentId = queue.shift()!;
+  // Index-based dequeue: `shift()` would copy the queue on every step.
+  for (let head = 0; head < queue.length; head++) {
+    const currentId = queue[head]!;
     const current = byId.get(currentId);
     if (!current) continue;
 
@@ -340,15 +356,12 @@ export function collectBoundElementClosure(
       }
     }
 
-    for (const candidate of byId.values()) {
-      if (visited.has(candidate.id)) continue;
-      if (candidate.containerId === currentId) {
-        visited.add(candidate.id);
-        queue.push(candidate.id);
-      } else if (current.type === "frame" && candidate.frameId === currentId) {
-        visited.add(candidate.id);
-        queue.push(candidate.id);
-      }
+    const isFrame = current.type === "frame";
+    for (const child of children.get(currentId) ?? []) {
+      if (visited.has(child.id)) continue;
+      if (child.viaFrame && !isFrame) continue;
+      visited.add(child.id);
+      queue.push(child.id);
     }
   }
 
