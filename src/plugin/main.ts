@@ -103,7 +103,21 @@ export default class ObsidianExcalidrawMcpPlugin
     };
   }
 
-  getAntidianMcpServer(): AntidianMcpServerDescriptor {
+  /**
+   * Antidian companion contract: the live MCP server, or `null` while the bridge
+   * is stopped. Antidian releases before stopped-state support treat any
+   * non-null descriptor as a live server, so this keeps returning `null` then.
+   */
+  getAntidianMcpServer(): AntidianMcpServerDescriptor | null {
+    const descriptor = this.getAntidianMcpServerStatus();
+    return descriptor.running ? descriptor : null;
+  }
+
+  /**
+   * The companion descriptor whether or not the bridge is running, with
+   * `running`/`status` and the last start error, for Antidian's settings.
+   */
+  getAntidianMcpServerStatus(): AntidianMcpServerDescriptor {
     const status = this.getBridgeStatus();
     return buildAntidianMcpServerDescriptor({
       running: status.running,

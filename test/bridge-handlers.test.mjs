@@ -1168,6 +1168,44 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
     assert.equal(txtPad.strokeColor, "#e03131");
   });
 
+  it("keeps measured bound text size and re-centers it when its container is resized", async () => {
+    const env = createRealisticEaEnv([
+      {
+        id: "box",
+        type: "rectangle",
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 100,
+        boundElements: [{ id: "label", type: "text" }],
+      },
+      {
+        id: "label",
+        type: "text",
+        x: 60,
+        y: 37.5,
+        width: 80,
+        height: 25,
+        text: "Label",
+        textAlign: "center",
+        verticalAlign: "middle",
+        containerId: "box",
+      },
+    ]);
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+
+    await adapter.updateElements({
+      updates: [{ id: "box", x: 10, y: 20, width: 400, height: 300 }],
+    });
+
+    const label = env.getViewElements().find((e) => e.id === "label");
+    // Size comes from the font, not the container: it must not scale.
+    assert.equal(label.width, 80);
+    assert.equal(label.height, 25);
+    assert.equal(label.x + label.width / 2, 10 + 400 / 2);
+    assert.equal(label.y + label.height / 2, 20 + 300 / 2);
+  });
+
   it("respects spec.id when creating frame elements", async () => {
     const env = createRealisticEaEnv();
     const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
@@ -1194,7 +1232,7 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
     assert.equal(frame.height, 360);
   });
 
-  it("centers arrow labels by text dimensions and uses theme-aware default strokeColor", async () => {
+  it("centers arrow labels by text dimensions and keeps the light-theme default strokeColor in dark theme", async () => {
     const darkEnv = createRealisticEaEnv(
       [
         { id: "src", type: "rectangle", x: 0, y: 0, width: 100, height: 60 },
@@ -1208,7 +1246,8 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
       elements: [{ id: "dark-box", type: "rectangle", x: 0, y: 120, width: 120, height: 60 }],
     });
     const darkBox = created.createdElements.find((e) => e.id === "dark-box");
-    assert.equal(darkBox.strokeColor, "#ffffff");
+    // Excalidraw inverts stored colors in dark theme, so the default stays black.
+    assert.equal(darkBox.strokeColor, "#000000");
 
     const conn = await darkAdapter.connectElements({
       fromId: "src",
@@ -1219,8 +1258,8 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
     const label = darkEnv.getViewElements().find((e) => e.id === conn.labelId);
     assert.ok(arrow);
     assert.ok(label);
-    assert.equal(arrow.strokeColor, "#ffffff");
-    assert.equal(label.strokeColor, "#ffffff");
+    assert.equal(arrow.strokeColor, "#000000");
+    assert.equal(label.strokeColor, "#000000");
 
     // startPoint = [104, 30], endPoint = [296, 30] -> midX = 200, midY = 30
     // label width = 100, height = 25 -> centered at x = 150, y = 17.5
@@ -1231,8 +1270,8 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
   });
 });
 
-describe("Antidian companion descriptor (getAntidianMcpServer)", () => {
-  it("returns stopped server metadata instead of null when bridge is stopped", () => {
+describe("Antidian companion descriptor (getAntidianMcpServerStatus)", () => {
+  it("describes the bridge as stopped or running", () => {
     const stopped = buildAntidianMcpServerDescriptor({
       running: false,
       host: "127.0.0.1",

@@ -424,16 +424,45 @@ function isTFile(file: TAbstractFile | null): file is TFile {
   return Boolean(file && "extension" in file && !("children" in file));
 }
 
-function resolveCanvasTheme(ea: ExcalidrawAutomateApi): "dark" | "light" {
-  const api = ea.getExcalidrawAPI?.() ?? ea.targetView?.excalidrawAPI;
-  const theme = api?.getAppState?.()?.theme ?? ea.canvas?.theme;
-  return theme === "dark" ? "dark" : "light";
+// Excalidraw stores light-theme colors and inverts them when rendering in dark
+// theme, so the default stroke must not depend on the current theme: a stored
+// white stroke renders dark on a dark canvas and white-on-white in light theme.
+const DEFAULT_STROKE_COLOR = "#000000";
+
+/** Excalidraw's padding between a container's edge and its bound text. */
+const BOUND_TEXT_PADDING = 5;
+
+/**
+ * Places bound text along one axis of its container after the container was
+ * resized. Text that fills the container (as labels created here do) keeps
+ * filling it; narrower text keeps its size, which comes from its font and
+ * wrapping, and is aligned inside the padded container. Text larger than the
+ * padded container is clamped to it, since it cannot be re-wrapped here.
+ */
+function placeBoundTextOnAxis(
+  containerStart: number,
+  containerSize: number,
+  prevContainerSize: number,
+  textSize: number,
+  align: "start" | "center" | "end",
+): { start: number; size: number } {
+  if (prevContainerSize <= 0 || textSize >= prevContainerSize) {
+    return { start: containerStart, size: containerSize };
+  }
+  const inner = Math.max(1, containerSize - 2 * BOUND_TEXT_PADDING);
+  const size = Math.min(textSize, inner);
+  const offset =
+    align === "start"
+      ? BOUND_TEXT_PADDING
+      : align === "end"
+        ? containerSize - BOUND_TEXT_PADDING - size
+        : (containerSize - size) / 2;
+  return { start: containerStart + offset, size };
 }
 
 function resetEaStyle(ea: ExcalidrawAutomateApi): void {
-  const defaultStrokeColor = resolveCanvasTheme(ea) === "dark" ? "#ffffff" : "#000000";
   Object.assign(ea.style, {
-    strokeColor: defaultStrokeColor,
+    strokeColor: DEFAULT_STROKE_COLOR,
     backgroundColor: "transparent",
     angle: 0,
     fillStyle: "hachure",
@@ -960,30 +989,32 @@ export class ObsidianEaAdapter implements EaAdapter {
             if (ref.type === "text") {
               const boundText = ea.getElement(ref.id);
               if (boundText) {
+                const textAlign = mergedStyle.textAlign ?? boundText.textAlign;
+                const verticalAlign = mergedStyle.verticalAlign ?? boundText.verticalAlign;
                 if (dw !== 0) {
-                  if (prevW <= 0 || boundText.width >= prevW) {
-                    boundText.width = el.width;
-                    boundText.x = el.x;
-                  } else {
-                    const scaleX = el.width / prevW;
-                    const relX = (boundText.x - prevX) / prevW;
-                    boundText.width = Math.min(el.width, Math.max(1, boundText.width * scaleX));
-                    boundText.x = el.x + relX * el.width;
-                  }
+                  const placed = placeBoundTextOnAxis(
+                    el.x,
+                    el.width,
+                    prevW,
+                    boundText.width,
+                    textAlign === "left" ? "start" : textAlign === "right" ? "end" : "center",
+                  );
+                  boundText.x = placed.start;
+                  boundText.width = placed.size;
                 } else if (dx !== 0) {
                   boundText.x += dx;
                 }
 
                 if (dh !== 0) {
-                  if (prevH <= 0 || boundText.height >= prevH) {
-                    boundText.height = el.height;
-                    boundText.y = el.y;
-                  } else {
-                    const scaleY = el.height / prevH;
-                    const relY = (boundText.y - prevY) / prevH;
-                    boundText.height = Math.min(el.height, Math.max(1, boundText.height * scaleY));
-                    boundText.y = el.y + relY * el.height;
-                  }
+                  const placed = placeBoundTextOnAxis(
+                    el.y,
+                    el.height,
+                    prevH,
+                    boundText.height,
+                    verticalAlign === "top" ? "start" : verticalAlign === "bottom" ? "end" : "center",
+                  );
+                  boundText.y = placed.start;
+                  boundText.height = placed.size;
                 } else if (dy !== 0) {
                   boundText.y += dy;
                 }
