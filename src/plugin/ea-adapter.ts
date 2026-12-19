@@ -44,7 +44,12 @@ export interface ExtendedExportImageInput extends ExportImageInput {
 export interface EaAdapter {
   isAvailable(): boolean;
   getActiveFilePath(): string | null;
-  getSceneElements(filePath?: string, includeDeleted?: boolean): Promise<SceneReadResult>;
+  /** `ids` limits the returned elements to those ids (scene order kept). */
+  getSceneElements(
+    filePath?: string,
+    includeDeleted?: boolean,
+    ids?: readonly string[],
+  ): Promise<SceneReadResult>;
   getSelectedElementIds(filePath?: string): Promise<{ filePath: string; selectedIds: string[] }>;
   setView(input: SetViewInput): Promise<SetViewOutput>;
   createElements(input: CreateElementsInput): Promise<{
@@ -64,6 +69,7 @@ export interface EaAdapter {
     filePath: string;
     deletedIds: string[];
     notFoundIds: string[];
+    /** The scene after deletion; delete_elements reports layout warnings on it. */
     allElements: ElementSnapshot[];
   }>;
   connectElements(input: ConnectElementsInput): Promise<{
@@ -85,7 +91,6 @@ export interface EaAdapter {
   ): Promise<{
     filePath: string;
     updatedElements: ElementSnapshot[];
-    allElements: ElementSnapshot[];
   }>;
   restackElements(
     filePath: string | undefined,
@@ -316,9 +321,24 @@ export function collectBoundElementClosure(
   seedIds: Iterable<string>,
 ): Set<string> {
   const byId = new Map<string, ElementSnapshot>();
+  // Children of each element, in scene order: elements it contains
+  // (`containerId`) and, for frames, elements inside it (`frameId`).
+  const children = new Map<string, { id: string; viaFrame: boolean }[]>();
+  const addChild = (parentId: string, id: string, viaFrame: boolean) => {
+    const list = children.get(parentId);
+    if (list) list.push({ id, viaFrame });
+    else children.set(parentId, [{ id, viaFrame }]);
+  };
   for (const el of elements) {
-    if (!el.isDeleted) {
-      byId.set(el.id, el);
+    if (el.isDeleted) continue;
+    byId.set(el.id, el);
+    if (el.containerId) {
+      addChild(el.containerId, el.id, false);
+    } else if (el.frameId) {
+      addChild(el.frameId, el.id, true);
+    }
+    if (el.containerId && el.frameId && el.frameId !== el.containerId) {
+      addChild(el.frameId, el.id, true);
     }
   }
 
@@ -332,8 +352,9 @@ export function collectBoundElementClosure(
     }
   }
 
-  while (queue.length > 0) {
-    const currentId = queue.shift()!;
+  // Index-based dequeue: `shift()` would copy the queue on every step.
+  for (let head = 0; head < queue.length; head++) {
+    const currentId = queue[head]!;
     const current = byId.get(currentId);
     if (!current) continue;
 
@@ -346,15 +367,12 @@ export function collectBoundElementClosure(
       }
     }
 
-    for (const candidate of byId.values()) {
-      if (visited.has(candidate.id)) continue;
-      if (candidate.containerId === currentId) {
-        visited.add(candidate.id);
-        queue.push(candidate.id);
-      } else if (current.type === "frame" && candidate.frameId === currentId) {
-        visited.add(candidate.id);
-        queue.push(candidate.id);
-      }
+    const isFrame = current.type === "frame";
+    for (const child of children.get(currentId) ?? []) {
+      if (visited.has(child.id)) continue;
+      if (child.viaFrame && !isFrame) continue;
+      visited.add(child.id);
+      queue.push(child.id);
     }
   }
 
@@ -649,17 +667,55 @@ export class ObsidianEaAdapter implements EaAdapter {
     return { ea, view, filePath: resolvedPath, title };
   }
 
-  private readAllSnapshots(ea: ExcalidrawAutomateApi, includeDeleted = false): ElementSnapshot[] {
+  private readAllSnapshots(
+    ea: ExcalidrawAutomateApi,
+    includeDeleted = false,
+    ids?: readonly string[],
+  ): ElementSnapshot[] {
     const raw = ea.getViewElements() ?? [];
-    const filtered = includeDeleted ? raw : raw.filter((el) => !el.isDeleted);
+    const idSet = ids ? new Set(ids) : null;
+    const filtered = raw.filter(
+      (el) => (includeDeleted || !el.isDeleted) && (!idSet || idSet.has(el.id)),
+    );
     return filtered.map(mapRawElementToSnapshot);
   }
 
-  async getSceneElements(filePath?: string, includeDeleted = false): Promise<SceneReadResult> {
+  /**
+   * Copies the active view elements an edit touches into EA's working set:
+   * `ids`, plus the elements bound to them and their containers, so bound text
+   * and arrow bindings commit along with them. Copying (and later committing)
+   * only these keeps a small edit from scaling with the whole scene; EA's
+   * `addElementsToView` replaces committed elements in place, so z-order holds.
+   */
+  private copyAffectedElementsForEditing(
+    ea: ExcalidrawAutomateApi,
+    ids: Iterable<string>,
+  ): void {
+    const active = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
+    const byId = new Map(active.map((el) => [el.id, el]));
+    const wanted = new Set<string>();
+    for (const id of ids) {
+      const el = byId.get(id);
+      if (!el) continue;
+      wanted.add(id);
+      for (const ref of el.boundElements ?? []) wanted.add(ref.id);
+      if (el.containerId) wanted.add(el.containerId);
+    }
+    const toCopy = active.filter((el) => wanted.has(el.id));
+    if (toCopy.length > 0) {
+      ea.copyViewElementsToEAforEditing(toCopy);
+    }
+  }
+
+  async getSceneElements(
+    filePath?: string,
+    includeDeleted = false,
+    ids?: readonly string[],
+  ): Promise<SceneReadResult> {
     const { ea, view, filePath: resolvedPath, title } = this.resolveView(filePath);
     const api = ea.getExcalidrawAPI?.() ?? view.excalidrawAPI;
     const rawAppState = api?.getAppState?.();
-    const elements = this.readAllSnapshots(ea, includeDeleted);
+    const elements = this.readAllSnapshots(ea, includeDeleted, ids);
 
     return {
       filePath: resolvedPath,
@@ -945,10 +1001,10 @@ export class ObsidianEaAdapter implements EaAdapter {
     resetEaStyle(ea);
 
     try {
-      const viewElements = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
-      if (viewElements.length > 0) {
-        ea.copyViewElementsToEAforEditing(viewElements);
-      }
+      this.copyAffectedElementsForEditing(
+        ea,
+        input.updates.map((patch) => patch.id),
+      );
 
       const updatedIds: string[] = [];
       const notFoundIds: string[] = [];
@@ -1147,10 +1203,7 @@ export class ObsidianEaAdapter implements EaAdapter {
     resetEaStyle(ea);
 
     try {
-      const viewElements = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
-      if (viewElements.length > 0) {
-        ea.copyViewElementsToEAforEditing(viewElements);
-      }
+      this.copyAffectedElementsForEditing(ea, [input.fromId, input.toId]);
 
       const fromEl = ea.getElement(input.fromId);
       const toEl = ea.getElement(input.toId);
@@ -1290,16 +1343,15 @@ export class ObsidianEaAdapter implements EaAdapter {
   ): Promise<{
     filePath: string;
     updatedElements: ElementSnapshot[];
-    allElements: ElementSnapshot[];
   }> {
     const { ea, filePath: resolvedPath } = this.resolveView(filePath);
     ea.clear();
 
     try {
-      const viewElements = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
-      if (viewElements.length > 0) {
-        ea.copyViewElementsToEAforEditing(viewElements);
-      }
+      this.copyAffectedElementsForEditing(
+        ea,
+        patches.map((patch) => patch.id),
+      );
 
       const updatedIds = new Set<string>();
       for (const patch of patches) {
@@ -1314,9 +1366,8 @@ export class ObsidianEaAdapter implements EaAdapter {
         await ea.addElementsToView(false, true, false);
       }
 
-      const allElements = this.readAllSnapshots(ea, false);
-      const updatedElements = allElements.filter((el) => updatedIds.has(el.id));
-      return { filePath: resolvedPath, updatedElements, allElements };
+      const updatedElements = this.readAllSnapshots(ea, false, [...updatedIds]);
+      return { filePath: resolvedPath, updatedElements };
     } finally {
       ea.clear();
     }

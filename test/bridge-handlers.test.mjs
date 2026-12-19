@@ -207,7 +207,6 @@ function createMockAdapter(initialElements = []) {
       return {
         filePath: filePath ?? "Drawings/test.excalidraw.md",
         updatedElements,
-        allElements: snapshotAll(false),
       };
     },
     async restackElements(filePath, ids, direction) {
@@ -1172,6 +1171,37 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
     assert.equal(arr1.endBinding.elementId, "box-2");
   });
 
+  it("partial edits copy only the touched elements and keep z-order", async () => {
+    const scene = [];
+    for (let i = 0; i < 50; i++) {
+      scene.push({ id: `r${i}`, type: "rectangle", x: i * 10, y: 0, width: 5, height: 5 });
+    }
+    scene[10].boundElements = [{ id: "label", type: "text" }];
+    scene.push({ id: "label", type: "text", x: 100, y: 0, width: 5, height: 5, containerId: "r10", text: "hi" });
+    const env = createRealisticEaEnv(scene);
+    const copied = [];
+    const copy = env.ea.copyViewElementsToEAforEditing;
+    env.ea.copyViewElementsToEAforEditing = function (els, images) {
+      copied.push(els.map((el) => el.id));
+      return copy.call(this, els, images);
+    };
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+    const before = env.getViewElements().map((el) => el.id);
+
+    await adapter.updateElements({ updates: [{ id: "r10", x: 500 }] });
+    await adapter.applyElementPositions(undefined, [{ id: "r3", x: 7, y: 7 }]);
+    await adapter.connectElements({ fromId: "r1", toId: "r2" });
+
+    assert.deepEqual(copied, [["r10", "label"], ["r3"], ["r1", "r2"]]);
+    const after = env.getViewElements().map((el) => el.id);
+    assert.deepEqual(after.slice(0, before.length), before);
+    const byId = new Map(env.getViewElements().map((el) => [el.id, el]));
+    assert.equal(byId.get("r10").x, 500);
+    assert.equal(byId.get("label").x, 500, "bound text moves with its shape");
+    assert.equal(byId.get("r3").x, 7);
+    assert.equal(byId.get("r0").x, 0);
+  });
+
   it("preserves existing elementsDict when updateElements adds new bound text to a shape", async () => {
     const env = createRealisticEaEnv([
       { id: "s1", type: "rectangle", x: 10, y: 20, width: 160, height: 80 },
@@ -1360,6 +1390,48 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
     assert.equal(frame.type, "frame");
     assert.equal(frame.width, 500);
     assert.equal(frame.height, 360);
+  });
+
+  it("keeps a frame's spec.id so children in the same batch land inside it", async () => {
+    const env = createRealisticEaEnv();
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+
+    const res = await adapter.createElements({
+      elements: [
+        // A child listed before its frame must still resolve to it.
+        { id: "early", type: "text", x: 40, y: 50, text: "Early", frameId: "frame1" },
+        { id: "frame1", type: "frame", x: 20, y: 30, width: 500, height: 360, text: "Backend" },
+        {
+          id: "api",
+          type: "rectangle",
+          x: 60,
+          y: 80,
+          width: 140,
+          height: 70,
+          frameId: "frame1",
+          label: { text: "API" },
+        },
+        { id: "outside", type: "rectangle", x: 700, y: 30, width: 100, height: 60 },
+      ],
+    });
+
+    assert.ok(res.createdIds.includes("frame1"));
+    const viewEls = env.getViewElements();
+    const frames = viewEls.filter((e) => e.type === "frame");
+    assert.deepEqual(
+      frames.map((e) => e.id),
+      ["frame1"],
+      "the frame must keep its id, not a random EA id",
+    );
+
+    const api = viewEls.find((e) => e.id === "api");
+    const apiLabelId = api.boundElements.find((ref) => ref.type === "text").id;
+    const children = viewEls.filter((e) => e.frameId === "frame1").map((e) => e.id);
+    assert.deepEqual(children.sort(), ["api", apiLabelId, "early"].sort());
+    assert.equal(viewEls.find((e) => e.id === "outside").frameId, undefined);
+
+    const closure = collectBoundElementClosure(res.allElements, ["frame1"]);
+    assert.deepEqual([...closure].sort(), ["api", apiLabelId, "early", "frame1"].sort());
   });
 
   it("centers arrow labels by text dimensions and keeps the light-theme default strokeColor in dark theme", async () => {
