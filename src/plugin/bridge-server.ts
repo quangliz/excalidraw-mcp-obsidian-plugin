@@ -298,9 +298,21 @@ export class BridgeServer {
       }
       try {
         const parsed = await readJsonBody(req);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          res.writeHead(202);
-          res.end();
+        if (Array.isArray(parsed)) {
+          await handleMcpJsonRpc(
+            parsed,
+            res,
+            this.options.handlers,
+            this.options.version ?? "0.1.0",
+          );
+          return;
+        }
+        if (!parsed || typeof parsed !== "object") {
+          sendJson(res, 400, {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32600, message: "Invalid Request" },
+          });
           return;
         }
         const obj = parsed as Record<string, unknown>;
