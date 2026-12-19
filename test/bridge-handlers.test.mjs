@@ -146,6 +146,7 @@ function createMockAdapter(initialElements = []) {
         filePath: input.filePath ?? "Drawings/test.excalidraw.md",
         deletedIds: Array.from(deleteSet),
         notFoundIds,
+        allElements: snapshotAll(false),
       };
     },
     async connectElements(input) {

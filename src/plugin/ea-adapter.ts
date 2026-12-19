@@ -67,6 +67,8 @@ export interface EaAdapter {
     filePath: string;
     deletedIds: string[];
     notFoundIds: string[];
+    /** The scene after deletion; delete_elements reports layout warnings on it. */
+    allElements: ElementSnapshot[];
   }>;
   connectElements(input: ConnectElementsInput): Promise<{
     filePath: string;
@@ -1132,6 +1134,7 @@ export class ObsidianEaAdapter implements EaAdapter {
     filePath: string;
     deletedIds: string[];
     notFoundIds: string[];
+    allElements: ElementSnapshot[];
   }> {
     const { ea, filePath } = this.resolveView(input.filePath);
     const rawElements = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
@@ -1160,10 +1163,12 @@ export class ObsidianEaAdapter implements EaAdapter {
       ea.deleteViewElements(toDelete);
     }
 
+    const allElements = this.readAllSnapshots(ea, false);
     return {
       filePath,
       deletedIds: toDelete.map((el) => el.id),
       notFoundIds,
+      allElements,
     };
   }
 
