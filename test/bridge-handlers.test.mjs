@@ -206,7 +206,6 @@ function createMockAdapter(initialElements = []) {
       return {
         filePath: filePath ?? "Drawings/test.excalidraw.md",
         updatedElements,
-        allElements: snapshotAll(false),
       };
     },
     async restackElements(filePath, orderedIds) {
@@ -215,7 +214,6 @@ function createMockAdapter(initialElements = []) {
       return {
         filePath: filePath ?? "Drawings/test.excalidraw.md",
         order: elements.map((el) => el.id),
-        allElements: snapshotAll(false),
       };
     },
     async clearScene(filePath) {
@@ -1040,6 +1038,37 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
     assert.equal(box2.strokeColor, "#000000");
     assert.equal(arr1.startBinding.elementId, "box-1");
     assert.equal(arr1.endBinding.elementId, "box-2");
+  });
+
+  it("partial edits copy only the touched elements and keep z-order", async () => {
+    const scene = [];
+    for (let i = 0; i < 50; i++) {
+      scene.push({ id: `r${i}`, type: "rectangle", x: i * 10, y: 0, width: 5, height: 5 });
+    }
+    scene[10].boundElements = [{ id: "label", type: "text" }];
+    scene.push({ id: "label", type: "text", x: 100, y: 0, width: 5, height: 5, containerId: "r10", text: "hi" });
+    const env = createRealisticEaEnv(scene);
+    const copied = [];
+    const copy = env.ea.copyViewElementsToEAforEditing;
+    env.ea.copyViewElementsToEAforEditing = function (els, images) {
+      copied.push(els.map((el) => el.id));
+      return copy.call(this, els, images);
+    };
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+    const before = env.getViewElements().map((el) => el.id);
+
+    await adapter.updateElements({ updates: [{ id: "r10", x: 500 }] });
+    await adapter.applyElementPositions(undefined, [{ id: "r3", x: 7, y: 7 }]);
+    await adapter.connectElements({ fromId: "r1", toId: "r2" });
+
+    assert.deepEqual(copied, [["r10", "label"], ["r3"], ["r1", "r2"]]);
+    const after = env.getViewElements().map((el) => el.id);
+    assert.deepEqual(after.slice(0, before.length), before);
+    const byId = new Map(env.getViewElements().map((el) => [el.id, el]));
+    assert.equal(byId.get("r10").x, 500);
+    assert.equal(byId.get("label").x, 500, "bound text moves with its shape");
+    assert.equal(byId.get("r3").x, 7);
+    assert.equal(byId.get("r0").x, 0);
   });
 
   it("preserves existing elementsDict when updateElements adds new bound text to a shape", async () => {

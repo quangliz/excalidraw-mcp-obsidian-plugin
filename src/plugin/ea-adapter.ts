@@ -42,7 +42,12 @@ export interface ExtendedExportImageInput extends ExportImageInput {
 export interface EaAdapter {
   isAvailable(): boolean;
   getActiveFilePath(): string | null;
-  getSceneElements(filePath?: string, includeDeleted?: boolean): Promise<SceneReadResult>;
+  /** `ids` limits the returned elements to those ids (scene order kept). */
+  getSceneElements(
+    filePath?: string,
+    includeDeleted?: boolean,
+    ids?: readonly string[],
+  ): Promise<SceneReadResult>;
   getSelectedElementIds(filePath?: string): Promise<{ filePath: string; selectedIds: string[] }>;
   setView(input: SetViewInput): Promise<SetViewOutput>;
   createElements(input: CreateElementsInput): Promise<{
@@ -62,6 +67,7 @@ export interface EaAdapter {
     filePath: string;
     deletedIds: string[];
     notFoundIds: string[];
+    /** The scene after deletion; delete_elements reports layout warnings on it. */
     allElements: ElementSnapshot[];
   }>;
   connectElements(input: ConnectElementsInput): Promise<{
@@ -83,7 +89,6 @@ export interface EaAdapter {
   ): Promise<{
     filePath: string;
     updatedElements: ElementSnapshot[];
-    allElements: ElementSnapshot[];
   }>;
   restackElements(
     filePath: string | undefined,
@@ -91,7 +96,6 @@ export interface EaAdapter {
   ): Promise<{
     filePath: string;
     order: string[];
-    allElements: ElementSnapshot[];
   }>;
   clearScene(filePath?: string): Promise<{
     filePath: string;
@@ -657,17 +661,55 @@ export class ObsidianEaAdapter implements EaAdapter {
     return { ea, view, filePath: resolvedPath, title };
   }
 
-  private readAllSnapshots(ea: ExcalidrawAutomateApi, includeDeleted = false): ElementSnapshot[] {
+  private readAllSnapshots(
+    ea: ExcalidrawAutomateApi,
+    includeDeleted = false,
+    ids?: readonly string[],
+  ): ElementSnapshot[] {
     const raw = ea.getViewElements() ?? [];
-    const filtered = includeDeleted ? raw : raw.filter((el) => !el.isDeleted);
+    const idSet = ids ? new Set(ids) : null;
+    const filtered = raw.filter(
+      (el) => (includeDeleted || !el.isDeleted) && (!idSet || idSet.has(el.id)),
+    );
     return filtered.map(mapRawElementToSnapshot);
   }
 
-  async getSceneElements(filePath?: string, includeDeleted = false): Promise<SceneReadResult> {
+  /**
+   * Copies the active view elements an edit touches into EA's working set:
+   * `ids`, plus the elements bound to them and their containers, so bound text
+   * and arrow bindings commit along with them. Copying (and later committing)
+   * only these keeps a small edit from scaling with the whole scene; EA's
+   * `addElementsToView` replaces committed elements in place, so z-order holds.
+   */
+  private copyAffectedElementsForEditing(
+    ea: ExcalidrawAutomateApi,
+    ids: Iterable<string>,
+  ): void {
+    const active = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
+    const byId = new Map(active.map((el) => [el.id, el]));
+    const wanted = new Set<string>();
+    for (const id of ids) {
+      const el = byId.get(id);
+      if (!el) continue;
+      wanted.add(id);
+      for (const ref of el.boundElements ?? []) wanted.add(ref.id);
+      if (el.containerId) wanted.add(el.containerId);
+    }
+    const toCopy = active.filter((el) => wanted.has(el.id));
+    if (toCopy.length > 0) {
+      ea.copyViewElementsToEAforEditing(toCopy);
+    }
+  }
+
+  async getSceneElements(
+    filePath?: string,
+    includeDeleted = false,
+    ids?: readonly string[],
+  ): Promise<SceneReadResult> {
     const { ea, view, filePath: resolvedPath, title } = this.resolveView(filePath);
     const api = ea.getExcalidrawAPI?.() ?? view.excalidrawAPI;
     const rawAppState = api?.getAppState?.();
-    const elements = this.readAllSnapshots(ea, includeDeleted);
+    const elements = this.readAllSnapshots(ea, includeDeleted, ids);
 
     return {
       filePath: resolvedPath,
@@ -953,10 +995,10 @@ export class ObsidianEaAdapter implements EaAdapter {
     resetEaStyle(ea);
 
     try {
-      const viewElements = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
-      if (viewElements.length > 0) {
-        ea.copyViewElementsToEAforEditing(viewElements);
-      }
+      this.copyAffectedElementsForEditing(
+        ea,
+        input.updates.map((patch) => patch.id),
+      );
 
       const updatedIds: string[] = [];
       const notFoundIds: string[] = [];
@@ -1155,10 +1197,7 @@ export class ObsidianEaAdapter implements EaAdapter {
     resetEaStyle(ea);
 
     try {
-      const viewElements = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
-      if (viewElements.length > 0) {
-        ea.copyViewElementsToEAforEditing(viewElements);
-      }
+      this.copyAffectedElementsForEditing(ea, [input.fromId, input.toId]);
 
       const fromEl = ea.getElement(input.fromId);
       const toEl = ea.getElement(input.toId);
@@ -1298,16 +1337,15 @@ export class ObsidianEaAdapter implements EaAdapter {
   ): Promise<{
     filePath: string;
     updatedElements: ElementSnapshot[];
-    allElements: ElementSnapshot[];
   }> {
     const { ea, filePath: resolvedPath } = this.resolveView(filePath);
     ea.clear();
 
     try {
-      const viewElements = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted);
-      if (viewElements.length > 0) {
-        ea.copyViewElementsToEAforEditing(viewElements);
-      }
+      this.copyAffectedElementsForEditing(
+        ea,
+        patches.map((patch) => patch.id),
+      );
 
       const updatedIds = new Set<string>();
       for (const patch of patches) {
@@ -1322,9 +1360,8 @@ export class ObsidianEaAdapter implements EaAdapter {
         await ea.addElementsToView(false, true, false);
       }
 
-      const allElements = this.readAllSnapshots(ea, false);
-      const updatedElements = allElements.filter((el) => updatedIds.has(el.id));
-      return { filePath: resolvedPath, updatedElements, allElements };
+      const updatedElements = this.readAllSnapshots(ea, false, [...updatedIds]);
+      return { filePath: resolvedPath, updatedElements };
     } finally {
       ea.clear();
     }
@@ -1336,7 +1373,6 @@ export class ObsidianEaAdapter implements EaAdapter {
   ): Promise<{
     filePath: string;
     order: string[];
-    allElements: ElementSnapshot[];
   }> {
     const { ea, filePath: resolvedPath } = this.resolveView(filePath);
 
@@ -1345,12 +1381,10 @@ export class ObsidianEaAdapter implements EaAdapter {
       ea.moveViewElementToZIndex(id, targetIndex);
     }
 
-    const allElements = this.readAllSnapshots(ea, false);
-    return {
-      filePath: resolvedPath,
-      order: allElements.map((el) => el.id),
-      allElements,
-    };
+    const order = (ea.getViewElements() ?? [])
+      .filter((el) => !el.isDeleted)
+      .map((el) => el.id);
+    return { filePath: resolvedPath, order };
   }
 
   async clearScene(filePath?: string): Promise<{
