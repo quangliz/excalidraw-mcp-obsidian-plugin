@@ -259,6 +259,7 @@ export interface DeleteElementsOutput {
   filePath: string;
   deletedIds: string[];
   notFoundIds: string[];
+  warnings?: LayoutWarning[];
 }
 
 export type AnchorSide = "auto" | "top" | "bottom" | "left" | "right" | "center";

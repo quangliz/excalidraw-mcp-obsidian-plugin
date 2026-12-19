@@ -472,10 +472,12 @@ export function createBridgeHandlers(adapter: EaAdapter): BridgeHandlerMap {
       }
 
       const result = await adapter.deleteElements(input);
+      const warnings = analyzeLayout(result.allElements);
       return {
         filePath: result.filePath,
         deletedIds: result.deletedIds,
         notFoundIds: result.notFoundIds,
+        warnings,
       };
     },
 

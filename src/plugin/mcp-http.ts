@@ -25,7 +25,7 @@ const MUTATING_WARNING_ACTIONS = new Set<string>([
 function sendJsonRpc(
   res: ServerResponse,
   statusCode: number,
-  body: Record<string, unknown>,
+  body: unknown,
 ): void {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
@@ -36,24 +36,34 @@ function sendJsonRpc(
   res.end(payload);
 }
 
-function sendRpcResult(
-  res: ServerResponse,
+function makeRpcResult(
   id: string | number | null | undefined,
   result: unknown,
-): void {
-  sendJsonRpc(res, 200, {
+): Record<string, unknown> {
+  return {
     jsonrpc: "2.0",
     id: id ?? null,
     result,
-  });
+  };
 }
 
-function sendToolError(
-  res: ServerResponse,
+function makeRpcError(
+  id: string | number | null | undefined,
+  code: number,
+  message: string,
+): Record<string, unknown> {
+  return {
+    jsonrpc: "2.0",
+    id: id ?? null,
+    error: { code, message },
+  };
+}
+
+function makeToolError(
   id: string | number | null | undefined,
   message: string,
-): void {
-  sendRpcResult(res, id, {
+): Record<string, unknown> {
+  return makeRpcResult(id, {
     isError: true,
     content: [{ type: "text", text: message }],
   });
@@ -162,36 +172,45 @@ function formatExportToolResult(
   };
 }
 
-export async function handleMcpJsonRpc(
-  msg: JsonRpcRequest,
-  res: ServerResponse,
+export async function processMcpJsonRpcMessage(
+  rawMsg: unknown,
   handlers: BridgeHandlerMap,
   version: string,
-): Promise<void> {
-  const method = typeof msg.method === "string" ? msg.method : "";
+): Promise<Record<string, unknown> | null> {
+  if (!rawMsg || typeof rawMsg !== "object" || Array.isArray(rawMsg)) {
+    return makeRpcError(null, -32600, "Invalid Request");
+  }
+
+  const msg = rawMsg as JsonRpcRequest & { result?: unknown; error?: unknown };
+
+  // Client JSON-RPC response (no method, has result or error) requires no server reply
+  if (msg.method === undefined && ("result" in msg || "error" in msg)) {
+    return null;
+  }
+
+  if (typeof msg.method !== "string" || msg.method.length === 0) {
+    return makeRpcError(msg.id ?? null, -32600, "Invalid Request");
+  }
+
+  const method = msg.method;
   if (method === "notifications/initialized" || (msg.id === undefined && method.startsWith("notifications/"))) {
-    res.writeHead(202);
-    res.end();
-    return;
+    return null;
   }
 
   if (method === "initialize") {
-    sendRpcResult(res, msg.id, {
+    return makeRpcResult(msg.id, {
       protocolVersion: "2025-03-26",
       capabilities: { tools: {} },
       serverInfo: { name: "excalidraw", version },
     });
-    return;
   }
 
   if (method === "ping") {
-    sendRpcResult(res, msg.id, {});
-    return;
+    return makeRpcResult(msg.id, {});
   }
 
   if (method === "tools/list") {
-    sendRpcResult(res, msg.id, { tools: MCP_TOOLS });
-    return;
+    return makeRpcResult(msg.id, { tools: MCP_TOOLS });
   }
 
   if (method === "tools/call") {
@@ -203,30 +222,28 @@ export async function handleMcpJsonRpc(
         : {};
 
     if (!TOOL_SET.has(name)) {
-      sendToolError(res, msg.id, `Tool "${name}" not found.`);
-      return;
+      return makeToolError(msg.id, `Tool "${name}" not found.`);
     }
 
     if (name === "clear_scene" && args.confirm !== true) {
-      sendToolError(res, msg.id, "Refusing to clear scene: 'confirm' must be explicitly set to true.");
-      return;
+      return makeToolError(
+        msg.id,
+        "Refusing to clear scene: 'confirm' must be explicitly set to true.",
+      );
     }
 
     if (name === "export_image") {
       const requestedSavePath = args.saveToVaultPath ?? args.outputPath;
       if (requestedSavePath !== undefined) {
         if (typeof requestedSavePath !== "string") {
-          sendToolError(res, msg.id, "saveToVaultPath must be a string.");
-          return;
+          return makeToolError(msg.id, "saveToVaultPath must be a string.");
         }
         const check = validateVaultRelativePath(requestedSavePath);
         if (!check.ok) {
-          sendToolError(
-            res,
+          return makeToolError(
             msg.id,
             `Invalid vault-relative saveToVaultPath "${requestedSavePath}": ${check.error}`,
           );
-          return;
         }
       }
     }
@@ -250,12 +267,10 @@ export async function handleMcpJsonRpc(
       const rawOutput = await handler(forwardArgs);
 
       if (name === "export_image") {
-        sendRpcResult(
-          res,
+        return makeRpcResult(
           msg.id,
           formatExportToolResult(args, rawOutput as ExportImageOutput & Record<string, unknown>),
         );
-        return;
       }
 
       const payload =
@@ -263,22 +278,59 @@ export async function handleMcpJsonRpc(
           ? normalizeMutationPayload((rawOutput ?? {}) as Record<string, unknown>)
           : rawOutput;
 
-      sendRpcResult(res, msg.id, {
+      return makeRpcResult(msg.id, {
         content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      sendToolError(res, msg.id, message);
+      return makeToolError(msg.id, message);
     }
+  }
+
+  // Unknown notification (no id) does not produce a response per JSON-RPC 2.0
+  if (msg.id === undefined) {
+    return null;
+  }
+
+  return makeRpcError(msg.id, -32601, `Method not found: ${method}`);
+}
+
+export async function handleMcpJsonRpc(
+  payload: JsonRpcRequest | unknown[],
+  res: ServerResponse,
+  handlers: BridgeHandlerMap,
+  version: string,
+): Promise<void> {
+  if (Array.isArray(payload)) {
+    if (payload.length === 0) {
+      sendJsonRpc(res, 400, makeRpcError(null, -32600, "Invalid Request"));
+      return;
+    }
+
+    const responses: Record<string, unknown>[] = [];
+    for (const item of payload) {
+      const response = await processMcpJsonRpcMessage(item, handlers, version);
+      if (response !== null) {
+        responses.push(response);
+      }
+    }
+
+    if (responses.length === 0) {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+
+    sendJsonRpc(res, 200, responses);
     return;
   }
 
-  sendJsonRpc(res, 200, {
-    jsonrpc: "2.0",
-    id: msg.id ?? null,
-    error: {
-      code: -32601,
-      message: `Method not found: ${method}`,
-    },
-  });
+  const response = await processMcpJsonRpcMessage(payload, handlers, version);
+  if (response === null) {
+    res.writeHead(202);
+    res.end();
+    return;
+  }
+
+  sendJsonRpc(res, 200, response);
 }
