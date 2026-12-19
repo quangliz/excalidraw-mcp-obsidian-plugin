@@ -497,3 +497,41 @@ describe("validateVaultRelativePath", () => {
     assert.equal(validateVaultRelativePath("obsidian://open?vault=test").ok, false);
   });
 });
+
+describe("analyzeLayout on large canvases", () => {
+  it("stays fast and still reports overlaps and crossings in order", () => {
+    const els = [];
+    for (let i = 0; i < 2000; i++) {
+      els.push({ id: `s${i}`, type: "rectangle", x: (i % 50) * 200, y: Math.floor(i / 50) * 150, width: 120, height: 80 });
+    }
+    for (let i = 0; i < 1000; i++) {
+      const a = i * 2;
+      els.push({
+        id: `a${i}`, type: "arrow", x: (a % 50) * 200 + 120, y: Math.floor(a / 50) * 150 + 40,
+        width: 80, height: 0, points: [[0, 0], [80, 0]],
+        startBinding: { elementId: `s${a}` }, endBinding: { elementId: `s${a + 1}` },
+      });
+    }
+    // Two overlapping shapes far apart in the list, and an arrow through a shape.
+    els.push({ id: "late", type: "rectangle", x: 10, y: 10, width: 120, height: 80 });
+    els.push({
+      id: "cross", type: "arrow", x: 0, y: 1540, width: 400, height: 0, points: [[0, 0], [400, 0]],
+      startBinding: { elementId: "s500" }, endBinding: { elementId: "s502" },
+    });
+
+    analyzeLayout(els); // warm up the JIT before timing
+    const start = performance.now();
+    const warnings = analyzeLayout(els);
+    const ms = performance.now() - start;
+
+    assert.ok(ms < 150, `analyzeLayout took ${ms.toFixed(1)} ms`);
+    assert.deepEqual(
+      warnings.map((w) => [w.type, ...w.elementIds]),
+      [
+        ["shape_overlap", "s0", "late"],
+        ["arrow_intersects_shape", "a0", "late"],
+        ["arrow_intersects_shape", "cross", "s501"],
+      ],
+    );
+  });
+});

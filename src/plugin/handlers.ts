@@ -349,6 +349,7 @@ export function createBridgeHandlers(adapter: EaAdapter): BridgeHandlerMap {
       const scene = await adapter.getSceneElements(
         input?.filePath,
         Boolean(input?.includeDeleted),
+        Array.isArray(input?.ids) ? input.ids : undefined,
       );
       let elements = scene.elements;
       if (Array.isArray(input?.ids)) {
@@ -409,10 +410,8 @@ export function createBridgeHandlers(adapter: EaAdapter): BridgeHandlerMap {
     async get_selected_elements(
       input: GetSelectedElementsInput,
     ): Promise<GetSelectedElementsOutput> {
-      const [{ selectedIds }, scene] = await Promise.all([
-        adapter.getSelectedElementIds(input?.filePath),
-        adapter.getSceneElements(input?.filePath, false),
-      ]);
+      const { selectedIds } = await adapter.getSelectedElementIds(input?.filePath);
+      const scene = await adapter.getSceneElements(input?.filePath, false, selectedIds);
       const idSet = new Set(selectedIds);
       const elements = scene.elements.filter((el) => idSet.has(el.id));
       return {
@@ -542,10 +541,14 @@ export function createBridgeHandlers(adapter: EaAdapter): BridgeHandlerMap {
 
       const updated = await adapter.applyElementPositions(input.filePath, patches);
       const alignedSet = new Set(alignedIds);
+      const movedById = new Map(updated.updatedElements.map((el) => [el.id, el]));
       return {
         filePath: updated.filePath,
         alignedIds,
-        elements: updated.allElements.filter((el) => alignedSet.has(el.id)),
+        // Elements that didn't move are unchanged since the scene was read.
+        elements: scene.elements
+          .filter((el) => alignedSet.has(el.id))
+          .map((el) => movedById.get(el.id) ?? el),
       };
     },
 
