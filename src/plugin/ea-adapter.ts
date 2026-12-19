@@ -1,5 +1,6 @@
 import type { App, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
 import { validateVaultRelativePath } from "../shared/protocol.ts";
+import { computeRestackOrder } from "./restack-order.ts";
 import type {
   AddMermaidInput,
   AnchorSide,
@@ -15,6 +16,7 @@ import type {
   ExportImageInput,
   ExportImageOutput,
   GetSceneInfoOutput,
+  RestackDirection,
   SetViewInput,
   SetViewOutput,
   UpdateElementsInput,
@@ -87,11 +89,13 @@ export interface EaAdapter {
   }>;
   restackElements(
     filePath: string | undefined,
-    orderedIds: string[],
+    ids: string[],
+    direction: RestackDirection,
   ): Promise<{
     filePath: string;
+    /** Target ids found in the scene, in their prior z-order. Empty means nothing moved. */
+    restackedIds: string[];
     order: string[];
-    allElements: ElementSnapshot[];
   }>;
   clearScene(filePath?: string): Promise<{
     filePath: string;
@@ -163,6 +167,7 @@ interface ExcalidrawImperativeApi {
   updateScene?(sceneData: {
     elements?: RawExcalidrawElement[];
     appState?: Record<string, unknown>;
+    captureUpdate?: string;
   }): void;
   scrollToContent?(
     target?: RawExcalidrawElement | RawExcalidrawElement[],
@@ -175,7 +180,7 @@ interface ExcalidrawImperativeApi {
 interface ExcalidrawViewLike {
   file?: TFile | null;
   getViewType?(): string;
-  updateScene?(scene: { elements?: RawExcalidrawElement[] }): void;
+  updateScene?(scene: { elements?: RawExcalidrawElement[]; captureUpdate?: string }): void;
   excalidrawAPI?: ExcalidrawImperativeApi;
 }
 
@@ -1319,25 +1324,47 @@ export class ObsidianEaAdapter implements EaAdapter {
 
   async restackElements(
     filePath: string | undefined,
-    orderedIds: string[],
+    ids: string[],
+    direction: RestackDirection,
   ): Promise<{
     filePath: string;
+    restackedIds: string[];
     order: string[];
-    allElements: ElementSnapshot[];
   }> {
-    const { ea, filePath: resolvedPath } = this.resolveView(filePath);
-
-    for (let targetIndex = 0; targetIndex < orderedIds.length; targetIndex++) {
-      const id = orderedIds[targetIndex];
-      ea.moveViewElementToZIndex(id, targetIndex);
+    const { ea, view, filePath: resolvedPath } = this.resolveView(filePath);
+    const raw = ea.getViewElements() ?? [];
+    const active = raw.filter((el) => !el.isDeleted);
+    const currentOrder = active.map((el) => el.id);
+    const { restackedIds, orderedIds, changed } = computeRestackOrder(
+      currentOrder,
+      ids,
+      direction,
+    );
+    if (!changed) {
+      return { filePath: resolvedPath, restackedIds, order: currentOrder };
     }
 
-    const allElements = this.readAllSnapshots(ea, false);
-    return {
-      filePath: resolvedPath,
-      order: allElements.map((el) => el.id),
-      allElements,
-    };
+    // One scene update with the reordered array. Calling moveViewElementToZIndex
+    // per element costs a full scene update and re-render each time.
+    const byId = new Map(active.map((el) => [el.id, el]));
+    const reordered = orderedIds.map((id) => byId.get(id) as RawExcalidrawElement);
+    const elements = [...reordered, ...raw.filter((el) => el.isDeleted)];
+    const targetView = ea.targetView ?? view;
+    const api = ea.getExcalidrawAPI?.() ?? view.excalidrawAPI;
+    if (targetView.updateScene) {
+      // Same call moveViewElementToZIndex makes, so undo and saving behave alike.
+      targetView.updateScene({ elements, captureUpdate: "IMMEDIATELY" });
+    } else if (api?.updateScene) {
+      api.updateScene({ elements, captureUpdate: "IMMEDIATELY" });
+    } else {
+      throw new EaAdapterError(
+        "EXCALIDRAW_UNAVAILABLE",
+        "The Excalidraw view cannot update its scene, so elements cannot be restacked.",
+      );
+    }
+
+    const order = (ea.getViewElements() ?? []).filter((el) => !el.isDeleted).map((el) => el.id);
+    return { filePath: resolvedPath, restackedIds, order };
   }
 
   async clearScene(filePath?: string): Promise<{
