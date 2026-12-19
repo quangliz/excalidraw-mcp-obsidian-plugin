@@ -4,6 +4,7 @@ import { BridgeServer } from "../src/plugin/bridge-server.ts";
 import { buildAntidianMcpServerDescriptor } from "../src/plugin/companion-descriptor.ts";
 import { collectBoundElementClosure, ObsidianEaAdapter } from "../src/plugin/ea-adapter.ts";
 import { createBridgeHandlers } from "../src/plugin/handlers.ts";
+import { computeRestackOrder } from "../src/plugin/restack-order.ts";
 
 function createMockAdapter(initialElements = []) {
   let nextId = 1;
@@ -208,12 +209,22 @@ function createMockAdapter(initialElements = []) {
         updatedElements,
       };
     },
-    async restackElements(filePath, orderedIds) {
-      const byId = new Map(elements.map((el) => [el.id, el]));
-      elements = orderedIds.map((id) => byId.get(id)).filter(Boolean);
+    async restackElements(filePath, ids, direction) {
+      const active = elements.filter((el) => !el.isDeleted);
+      const { restackedIds, orderedIds } = computeRestackOrder(
+        active.map((el) => el.id),
+        ids,
+        direction,
+      );
+      const byId = new Map(active.map((el) => [el.id, el]));
+      elements = [
+        ...orderedIds.map((id) => byId.get(id)),
+        ...elements.filter((el) => el.isDeleted),
+      ];
       return {
         filePath: filePath ?? "Drawings/test.excalidraw.md",
-        order: elements.map((el) => el.id),
+        restackedIds,
+        order: orderedIds,
       };
     },
     async clearScene(filePath) {
@@ -468,6 +479,40 @@ describe("bridge server and handlers", () => {
 
     const backwardRes = await handlers.restack_elements({ ids: ["c"], direction: "backward" });
     assert.deepEqual(backwardRes.order, ["b", "c", "a"]);
+  });
+
+  it("restack_elements moves several targets together and keeps their relative order", async () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    const adapter = createMockAdapter(
+      ids.map((id, i) => ({ id, type: "rectangle", x: i * 100, y: 0, width: 50, height: 50 })),
+    );
+    const handlers = createBridgeHandlers(adapter);
+
+    const front = await handlers.restack_elements({ ids: ["d", "b"], direction: "front" });
+    assert.deepEqual(front.restackedIds, ["b", "d"]);
+    assert.deepEqual(front.order, ["a", "c", "e", "b", "d"]);
+
+    const back = await handlers.restack_elements({ ids: ["e", "d"], direction: "back" });
+    assert.deepEqual(back.order, ["e", "d", "a", "c", "b"]);
+
+    const forward = await handlers.restack_elements({ ids: ["e", "d"], direction: "forward" });
+    assert.deepEqual(forward.order, ["a", "e", "d", "c", "b"]);
+
+    const backward = await handlers.restack_elements({ ids: ["c", "b"], direction: "backward" });
+    assert.deepEqual(backward.order, ["a", "e", "c", "b", "d"]);
+    assert.deepEqual(adapter.state.elements.map((el) => el.id), backward.order);
+  });
+
+  it("restack_elements rejects ids that are not in the scene", async () => {
+    const adapter = createMockAdapter([
+      { id: "a", type: "rectangle", x: 0, y: 0, width: 50, height: 50 },
+      { id: "gone", type: "rectangle", x: 0, y: 0, width: 50, height: 50, isDeleted: true },
+    ]);
+    const handlers = createBridgeHandlers(adapter);
+    await assert.rejects(
+      handlers.restack_elements({ ids: ["missing", "gone"], direction: "front" }),
+      (err) => err.code === "NOT_FOUND",
+    );
   });
 
   it("export_image includes bound elements closure and validates vault-relative paths", async () => {
@@ -835,9 +880,17 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
       ? { getAppState: () => ({ theme }) }
       : null;
 
+    const calls = { updateScene: [], moveViewElementToZIndex: 0 };
     const view = {
       file: { path: "Drawings/board.excalidraw.md", basename: "board" },
       getViewType: () => "excalidraw",
+      // Mirrors ExcalidrawView.updateScene: replaces the scene's element array.
+      updateScene(scene) {
+        calls.updateScene.push(scene);
+        if (scene.elements) {
+          viewElements = scene.elements;
+        }
+      },
       ...(excalidrawAPI ? { excalidrawAPI } : {}),
     };
 
@@ -975,6 +1028,15 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
         viewElements = updated;
         return true;
       },
+      // Mirrors real ExcalidrawAutomate: one full scene update per call.
+      moveViewElementToZIndex(id, newZIndex) {
+        calls.moveViewElementToZIndex++;
+        const els = [...viewElements];
+        const from = els.findIndex((el) => el.id === id);
+        if (from < 0) return;
+        els.splice(newZIndex, 0, els.splice(from, 1)[0]);
+        view.updateScene({ elements: els, captureUpdate: "IMMEDIATELY" });
+      },
       getExcalidrawAPI: () => excalidrawAPI,
       getViewSelectedElements: () => [],
     };
@@ -986,8 +1048,77 @@ describe("ObsidianEaAdapter with realistic ExcalidrawAutomate", () => {
       vault: {},
     };
 
-    return { app, ea, getViewElements: () => viewElements, getImagesDict: () => imagesDict };
+    return {
+      app,
+      ea,
+      calls,
+      getViewElements: () => viewElements,
+      getImagesDict: () => imagesDict,
+    };
   }
+
+  const rects = (ids) =>
+    ids.map((id, i) => ({ id, type: "rectangle", x: i * 100, y: 0, width: 50, height: 50 }));
+
+  it("restacks front, back, forward, and backward with one scene update each", async () => {
+    const env = createRealisticEaEnv(rects(["a", "b", "c", "d"]));
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+    const handlers = createBridgeHandlers(adapter);
+    const viewOrder = () => env.getViewElements().map((el) => el.id);
+
+    const steps = [
+      [["a"], "front", ["b", "c", "d", "a"]],
+      [["a"], "back", ["a", "b", "c", "d"]],
+      [["b"], "forward", ["a", "c", "b", "d"]],
+      [["d"], "backward", ["a", "c", "d", "b"]],
+      [["a", "c"], "forward", ["d", "a", "c", "b"]],
+      [["c", "b"], "backward", ["d", "c", "b", "a"]],
+    ];
+    for (const [ids, direction, expected] of steps) {
+      const before = env.calls.updateScene.length;
+      const res = await handlers.restack_elements({ ids, direction });
+      assert.deepEqual(res.order, expected, `${direction} ${ids}`);
+      assert.deepEqual(viewOrder(), expected, `${direction} ${ids} (view)`);
+      assert.equal(env.calls.updateScene.length, before + 1, `${direction} ${ids}: one update`);
+      assert.equal(env.calls.updateScene.at(-1).captureUpdate, "IMMEDIATELY");
+    }
+    assert.equal(env.calls.moveViewElementToZIndex, 0);
+  });
+
+  it("skips the scene update when the order would not change", async () => {
+    const env = createRealisticEaEnv(rects(["a", "b", "c"]));
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+    const handlers = createBridgeHandlers(adapter);
+
+    assert.deepEqual((await handlers.restack_elements({ ids: ["c"], direction: "front" })).order, [
+      "a",
+      "b",
+      "c",
+    ]);
+    assert.deepEqual(
+      (await handlers.restack_elements({ ids: ["a"], direction: "backward" })).order,
+      ["a", "b", "c"],
+    );
+    assert.equal(env.calls.updateScene.length, 0);
+  });
+
+  it("keeps deleted elements out of the restack order without dropping them", async () => {
+    const env = createRealisticEaEnv([
+      ...rects(["a", "b"]),
+      { id: "gone", type: "rectangle", x: 0, y: 0, width: 10, height: 10, isDeleted: true },
+      ...rects(["c"]),
+    ]);
+    const adapter = new ObsidianEaAdapter(env.app, () => "active", () => env.ea);
+    const handlers = createBridgeHandlers(adapter);
+
+    const res = await handlers.restack_elements({ ids: ["c"], direction: "back" });
+    assert.deepEqual(res.restackedIds, ["c"]);
+    assert.deepEqual(res.order, ["c", "a", "b"]);
+    assert.deepEqual(
+      env.getViewElements().map((el) => el.id),
+      ["c", "a", "b", "gone"],
+    );
+  });
 
   it("preserves all elements in multi-element createElements batches and resets styles per element", async () => {
     const env = createRealisticEaEnv();

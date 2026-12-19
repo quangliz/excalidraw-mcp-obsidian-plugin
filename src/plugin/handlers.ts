@@ -279,46 +279,6 @@ function computeAlignmentPatches(
   };
 }
 
-function computeRestackOrder(
-  currentOrder: string[],
-  targetIds: string[],
-  direction: RestackDirection,
-): { restackedIds: string[]; orderedIds: string[] } {
-  const targetSet = new Set(targetIds);
-  const restackedIds = currentOrder.filter((id) => targetSet.has(id));
-  if (restackedIds.length === 0) {
-    throw new BridgeActionError("NOT_FOUND", "None of the specified element IDs exist in scene.");
-  }
-
-  const next = [...currentOrder];
-  if (direction === "front") {
-    const rest = next.filter((id) => !targetSet.has(id));
-    return { restackedIds, orderedIds: [...rest, ...restackedIds] };
-  }
-
-  if (direction === "back") {
-    const rest = next.filter((id) => !targetSet.has(id));
-    return { restackedIds, orderedIds: [...restackedIds, ...rest] };
-  }
-
-  if (direction === "forward") {
-    for (let i = next.length - 2; i >= 0; i--) {
-      if (targetSet.has(next[i]) && !targetSet.has(next[i + 1])) {
-        [next[i], next[i + 1]] = [next[i + 1], next[i]];
-      }
-    }
-    return { restackedIds, orderedIds: next };
-  }
-
-  // backward
-  for (let i = 1; i < next.length; i++) {
-    if (targetSet.has(next[i]) && !targetSet.has(next[i - 1])) {
-      [next[i - 1], next[i]] = [next[i], next[i - 1]];
-    }
-  }
-  return { restackedIds, orderedIds: next };
-}
-
 export function createBridgeHandlers(adapter: EaAdapter): BridgeHandlerMap {
   return {
     async get_scene_info(input: GetSceneInfoInput): Promise<GetSceneInfoOutput> {
@@ -568,18 +528,13 @@ export function createBridgeHandlers(adapter: EaAdapter): BridgeHandlerMap {
         );
       }
 
-      const scene = await adapter.getSceneElements(input.filePath, false);
-      const currentOrder = scene.elements.map((el) => el.id);
-      const { restackedIds, orderedIds } = computeRestackOrder(
-        currentOrder,
-        input.ids,
-        input.direction,
-      );
-
-      const res = await adapter.restackElements(input.filePath, orderedIds);
+      const res = await adapter.restackElements(input.filePath, input.ids, input.direction);
+      if (res.restackedIds.length === 0) {
+        throw new BridgeActionError("NOT_FOUND", "None of the specified element IDs exist in scene.");
+      }
       return {
         filePath: res.filePath,
-        restackedIds,
+        restackedIds: res.restackedIds,
         order: res.order,
       };
     },
