@@ -318,6 +318,8 @@ export interface LibraryItemSummary {
   text?: string;
   /** Number of the item's cell in the preview image. */
   previewNumber?: number;
+  /** Images left out because the library has no data for them. */
+  missingImages?: number;
   /** Set when the item cannot be inserted. */
   unsupportedReason?: string;
 }
@@ -359,6 +361,8 @@ export interface InsertedLibraryItem {
   anchorId: string | null;
   elementIds: string[];
   bounds: SceneBounds;
+  /** Images left out because the library has no data for them. */
+  missingImages?: number;
 }
 
 export interface InsertLibraryItemsOutput {

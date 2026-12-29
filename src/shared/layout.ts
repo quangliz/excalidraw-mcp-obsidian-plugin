@@ -15,6 +15,9 @@ export interface BBox {
 
 type Point = [number, number];
 
+/** Average width of the narrowest realistic text, as a share of its font size. */
+const MIN_CHAR_WIDTH = 0.25;
+
 const SHAPE_TYPES = new Set<ElementType>(["rectangle", "ellipse", "diamond"]);
 const OBSTACLE_SHAPE_TYPES = new Set<ElementType>([
   "rectangle",
@@ -149,6 +152,20 @@ function estimateWrappedTextSize(
   };
 }
 
+/**
+ * Excalidraw stores `text` already wrapped, next to its measured size, so the
+ * size is trusted and never re-estimated from an average character width. This
+ * only spots a size too small for its text in any font, left over from an edit
+ * that did not re-measure it.
+ */
+function isTextSizeStale(el: ElementSnapshot, content: string, fontSize: number): boolean {
+  const lines = content.split(/\r?\n/);
+  const longestLine = Math.max(...lines.map((line) => line.length));
+  const minHeight = lines.length * fontSize;
+  const minWidth = longestLine * fontSize * MIN_CHAR_WIDTH;
+  return minHeight > el.height * 1.2 + 4 || minWidth > el.width * 1.2 + 4;
+}
+
 function segmentIntersectsRect(
   p1: Point,
   p2: Point,
@@ -220,7 +237,6 @@ function checkTextOverflow(
         }
         const containerBox = bboxById.get(container.id)!;
         const paddingTolerance = 2;
-        const innerPadding = 8;
 
         const exceedsBounds =
           textBox.width > containerBox.width - 2 ||
@@ -230,21 +246,7 @@ function checkTextOverflow(
           textBox.y1 < containerBox.y1 - paddingTolerance ||
           textBox.y2 > containerBox.y2 + paddingTolerance;
 
-        let exceedsHeuristic = false;
-        if (content.length > 0 && containerBox.width > 0 && containerBox.height > 0) {
-          const innerWidth = Math.max(containerBox.width - innerPadding * 2, fontSize);
-          const innerHeight = Math.max(containerBox.height - innerPadding, fontSize);
-          const { estimatedHeight, longestWordWidth } = estimateWrappedTextSize(
-            content,
-            fontSize,
-            innerWidth,
-          );
-          if (estimatedHeight > innerHeight + 4 || longestWordWidth > innerWidth + 4) {
-            exceedsHeuristic = true;
-          }
-        }
-
-        if (exceedsBounds || exceedsHeuristic) {
+        if (exceedsBounds || isTextSizeStale(el, content, fontSize)) {
           const severe =
             textBox.width > containerBox.width * 1.25 ||
             textBox.height > containerBox.height * 1.25;
@@ -257,15 +259,7 @@ function checkTextOverflow(
           });
         }
       } else if (content.length > 0 && textBox.width > 0 && textBox.height > 0) {
-        const { estimatedHeight, longestWordWidth } = estimateWrappedTextSize(
-          content,
-          fontSize,
-          textBox.width,
-        );
-        if (
-          estimatedHeight > textBox.height * 1.2 + 4 ||
-          longestWordWidth > textBox.width * 1.2 + 4
-        ) {
+        if (isTextSizeStale(el, content, fontSize)) {
           warnings.push({
             type: "text_overflow",
             severity: "warning",

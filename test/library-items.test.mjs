@@ -7,6 +7,7 @@ import {
   layoutContactSheet,
   matchesQuery,
   parseLibrary,
+  resolveImages,
   SHEET_CELL_SIZE,
   summarizeLibraryItem,
 } from "../src/plugin/library-items.ts";
@@ -49,6 +50,16 @@ const photoItem = {
   id: "photo", name: "Photo",
   elements: [{ id: "p", type: "image", x: 0, y: 0, width: 10, height: 10, fileId: "f" }],
 };
+/** A framed logo whose library file carries the data of one of its two images. */
+const logoItem = {
+  id: "logo", name: "Logo",
+  elements: [
+    rect("card", 0, 0, 100, 100),
+    { id: "i1", type: "image", x: 10, y: 10, width: 30, height: 30, fileId: "img-1" },
+    { id: "i2", type: "image", x: 50, y: 10, width: 30, height: 30, fileId: "lost" },
+  ],
+};
+const PNG = "data:image/png;base64,AQID";
 const [server, icon, photo] = parseLibrary({ libraryItems: [serverItem, iconItem, photoItem] });
 
 describe("library item helpers", () => {
@@ -77,6 +88,28 @@ describe("library item helpers", () => {
     });
     assert.equal(summarizeLibraryItem(icon).name, null);
     assert.match(summarizeLibraryItem(photo).unsupportedReason, /image/);
+  });
+
+  it("pairs images with their data and counts those without", () => {
+    const [logo] = parseLibrary([logoItem]);
+    const resolved = resolveImages(logo, { "img-1": { dataURL: PNG } });
+    const [, image] = resolved.elements;
+    assert.equal(resolved.elements.length, 2);
+    assert.match(image.fileId, /^[0-9a-f]{40}$/);
+    assert.equal(resolved.images[image.fileId].mimeType, "image/png");
+    assert.equal(summarizeLibraryItem(resolved).missingImages, 1);
+    assert.equal(summarizeLibraryItem(resolved).unsupportedReason, undefined);
+
+    // One part is left: still insertable, with both images reported missing.
+    const bare = resolveImages(logo, undefined);
+    assert.deepEqual(bare.elements.map((el) => el.id), ["card"]);
+    assert.equal(summarizeLibraryItem(bare).missingImages, 2);
+    assert.equal(summarizeLibraryItem(bare).unsupportedReason, undefined);
+
+    assert.match(summarizeLibraryItem(resolveImages(photo, undefined)).unsupportedReason, /only images/);
+    // Only image data is accepted, and items without images are left alone.
+    assert.equal(resolveImages(logo, { "img-1": { dataURL: "https://example.com/a.png" } }).missingImages, 2);
+    assert.equal(resolveImages(server, undefined), server);
   });
 
   it("copies with fresh ids, remapped references and one outer group", () => {
@@ -141,9 +174,9 @@ describe("library item helpers", () => {
 
 describe("library tools", () => {
   /** Mirrors the parts of ExcalidrawAutomate and its plugin the library tools use. */
-  function createEnv({ settings = {}, libraryItems = [serverItem, iconItem, photoItem], pngError } = {}) {
+  function createEnv({ settings = {}, libraryItems = [serverItem, iconItem, photoItem], pngError, vaultFiles = {} } = {}) {
     let scene = [rect("existing", 1000, 1000, 50, 50)];
-    const calls = { stencil: 0, destroyed: 0, sheet: null };
+    const calls = { stencil: 0, destroyed: 0, sheet: null, images: null };
     const plugin = {
       settings: { libraryMigrationStatus: "not-required", ...settings },
       async getStencilLibrary() {
@@ -152,7 +185,9 @@ describe("library tools", () => {
       },
       getLegacyStencilLibrary: () => ({ libraryItems: [iconItem] }),
       stencilLibraryManager: {
-        itemSource: new Map([["server", "Excalidraw/Libraries/My icons.excalidrawlib"]]),
+        itemSource: new Map(
+          ["server", "logo"].map((id) => [id, "Excalidraw/Libraries/My icons.excalidrawlib"]),
+        ),
       },
     };
     const view = { file: { path: "a.excalidraw.md", basename: "a" } };
@@ -160,6 +195,7 @@ describe("library tools", () => {
       let dict = {};
       return {
         plugin,
+        imagesDict: {},
         style: {},
         canvas: {},
         setView: () => view,
@@ -176,6 +212,7 @@ describe("library tools", () => {
         },
         async addElementsToView() {
           scene = [...scene, ...Object.values(dict)];
+          calls.images = this.imagesDict;
           return true;
         },
         getExportSettings: () => ({}),
@@ -188,7 +225,13 @@ describe("library tools", () => {
       };
     };
     const ea = makeEa();
-    const app = { workspace: { getLeavesOfType: () => [{ view }] }, vault: {} };
+    const app = {
+      workspace: { getLeavesOfType: () => [{ view }] },
+      vault: {
+        getFileByPath: (path) => (path in vaultFiles ? { path } : null),
+        cachedRead: async (file) => vaultFiles[file.path],
+      },
+    };
     const handlers = createBridgeHandlers(new ObsidianEaAdapter(app, () => "active", () => ea));
     return { handlers, calls, plugin, getScene: () => scene };
   }
@@ -270,6 +313,30 @@ describe("library tools", () => {
     assert.ok(res.inserted.every((i) => scene.some((el) => el.id === i.anchorId)));
     assert.deepEqual(res.warnings, []);
     assert.match(res.hint, /connect_elements/);
+  });
+
+  it("inserts images whose data is in the library file, and reports the rest", async () => {
+    const insertLogo = async (content) => {
+      const env = createEnv({
+        libraryItems: [logoItem],
+        vaultFiles: content === undefined ? {} : { "Excalidraw/Libraries/My icons.excalidrawlib": content },
+      });
+      const res = await env.handlers.insert_library_items({ items: [{ itemId: "logo", x: 0, y: 0 }] });
+      return { res, images: env.calls.images, added: env.getScene().slice(1) };
+    };
+
+    const full = await insertLogo(JSON.stringify({ files: { "img-1": { dataURL: PNG } } }));
+    const [, image] = full.added;
+    assert.deepEqual(full.added.map((el) => el.type), ["rectangle", "image"]);
+    assert.equal(full.images[image.fileId].dataURL, PNG);
+    assert.equal(full.res.inserted[0].missingImages, 1);
+
+    for (const content of [undefined, "{}", "not json"]) {
+      const bare = await insertLogo(content);
+      assert.deepEqual(bare.added.map((el) => el.type), ["rectangle"]);
+      assert.deepEqual(bare.images, {});
+      assert.equal(bare.res.inserted[0].missingImages, 2);
+    }
   });
 
   it("adds no anchor rectangle when addAnchors is false", async () => {

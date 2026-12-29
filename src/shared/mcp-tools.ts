@@ -361,7 +361,7 @@ export const MCP_TOOLS: McpToolSchema[] = [
   {
     name: "insert_library_items",
     description:
-      "Insert copies of personal library items into the drawing, each as one group, and return their element IDs, bounds, anchorId, and layoutWarnings. To draw arrows to or from items, call connect_elements with their anchorIds; arrows made with create_elements stay loose. The library itself is never changed.",
+      "Insert copies of personal library items into the drawing, each as one group, and return their element IDs, bounds, anchorId, and layoutWarnings. To draw arrows to or from items, call connect_elements with their anchorIds; arrows made with create_elements stay loose. Images inside items are saved to the vault as attachments; missingImages counts those the library has no data for. The library itself is never changed.",
     inputSchema: {
       type: "object",
       properties: {

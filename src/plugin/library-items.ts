@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { getElementBBox } from "../shared/layout.ts";
 import type {
   ElementSnapshot,
@@ -16,12 +17,24 @@ export interface LibraryElement {
   [key: string]: unknown;
 }
 
+/** Image data in the shape ExcalidrawAutomate keeps in its `imagesDict`. */
+export interface LibraryImage {
+  id: string;
+  mimeType: string;
+  dataURL: string;
+  created: number;
+}
+
 export interface LibraryItem {
   id: string;
   name: string | null;
   /** Name of the vault library file, without folder and extension. */
   library?: string;
   elements: LibraryElement[];
+  /** Data of the item's images, by the `fileId` its elements use. */
+  images?: Record<string, LibraryImage>;
+  /** Images the library has no data for. */
+  missingImages?: number;
 }
 
 export interface LibraryItemCopy {
@@ -92,6 +105,44 @@ export function parseLibrary(
   return items;
 }
 
+export function hasImages(item: LibraryItem): boolean {
+  return item.elements.some((el) => el.type === "image");
+}
+
+/**
+ * Pairs an item's images with their data from `files`, the map a library file
+ * may carry (Excalidraw itself neither writes nor reads it). Images without
+ * data are left out of the item and counted, unless nothing else would remain.
+ *
+ * File IDs are replaced by a content hash: equal images share one vault file,
+ * different ones never clash, and the ID suits Obsidian's drawing format.
+ */
+export function resolveImages(item: LibraryItem, files: unknown): LibraryItem {
+  if (!hasImages(item)) return item;
+  const images: Record<string, LibraryImage> = {};
+  const elements: LibraryElement[] = [];
+  for (const el of item.elements) {
+    if (el.type !== "image") {
+      elements.push(el);
+      continue;
+    }
+    const file = (files as Record<string, { dataURL?: unknown }> | undefined)?.[String(el.fileId)];
+    const dataURL = typeof file?.dataURL === "string" ? file.dataURL : "";
+    const mimeType = /^data:(image\/[\w.+-]+)[;,]/.exec(dataURL)?.[1];
+    if (!mimeType) continue;
+    const id = createHash("sha1").update(dataURL).digest("hex");
+    images[id] = { id, mimeType, dataURL, created: Date.now() };
+    elements.push({ ...el, fileId: id, status: "saved" });
+  }
+  const missingImages = item.elements.length - elements.length;
+  return {
+    ...item,
+    elements: elements.length > 0 ? elements : item.elements,
+    images,
+    ...(missingImages > 0 ? { missingImages } : {}),
+  };
+}
+
 function getBounds(elements: LibraryElement[]): SceneBounds {
   let minX = Infinity;
   let minY = Infinity;
@@ -126,8 +177,8 @@ export function isUnlabeled(item: LibraryItem): boolean {
 
 /** Why an item cannot be inserted, or undefined when it can. */
 export function getUnsupportedReason(item: LibraryItem): string | undefined {
-  return item.elements.some((el) => el.type === "image")
-    ? "Contains an image, and Excalidraw libraries do not store image data."
+  return item.elements.every((el) => el.type === "image" && !item.images?.[String(el.fileId)])
+    ? "Contains only images, and its library has no data for them."
     : undefined;
 }
 
@@ -157,6 +208,7 @@ export function summarizeLibraryItem(item: LibraryItem): LibraryItemSummary {
     ...(text
       ? { text: text.length > MAX_SUMMARY_TEXT ? `${text.slice(0, MAX_SUMMARY_TEXT)}…` : text }
       : {}),
+    ...(item.missingImages ? { missingImages: item.missingImages } : {}),
     ...(unsupportedReason ? { unsupportedReason } : {}),
   };
 }
@@ -324,13 +376,11 @@ export function layoutContactSheet(
     const cellY =
       Math.floor(index / SHEET_COLUMNS) * (SHEET_CELL_SIZE + SHEET_LABEL_HEIGHT + SHEET_GAP);
     const label = { x: cellX, y: cellY };
-    // Images have no data in a library; draw what is left of the item.
-    const drawable = { ...item, elements: item.elements.filter((el) => el.type !== "image") };
-    if (drawable.elements.length === 0) return { label, elements: [] };
+    if (getUnsupportedReason(item)) return { label, elements: [] };
 
-    const { width, height } = getBounds(drawable.elements);
+    const { width, height } = getBounds(item.elements);
     const scale = Math.min(1, SHEET_CELL_SIZE / Math.max(width, height, 1));
-    const copy = copyLibraryItem(drawable, {
+    const copy = copyLibraryItem(item, {
       x: cellX + (SHEET_CELL_SIZE - width * scale) / 2,
       y: cellY + SHEET_LABEL_HEIGHT + (SHEET_CELL_SIZE - height * scale) / 2,
       scale,

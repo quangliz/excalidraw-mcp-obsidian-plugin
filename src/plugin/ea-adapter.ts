@@ -3,9 +3,12 @@ import { validateVaultRelativePath } from "../shared/protocol.ts";
 import {
   copyLibraryItem,
   getItemWidth,
+  hasImages,
   layoutContactSheet,
   parseLibrary,
+  resolveImages,
   type LibraryElement,
+  type LibraryImage,
   type LibraryItem,
 } from "./library-items.ts";
 import { computeRestackOrder } from "./restack-order.ts";
@@ -237,6 +240,8 @@ interface ExcalidrawAutomateApi {
   style: Record<string, unknown>;
   canvas: { theme?: string; viewBackgroundColor?: string };
   elementsDict?: Record<string, RawExcalidrawElement>;
+  /** Image data committed or rendered along with `elementsDict`, by file ID. */
+  imagesDict?: Record<string, LibraryImage>;
   setView(view?: unknown, show?: boolean): ExcalidrawViewLike | null;
   clear(): void;
   reset(): void;
@@ -488,6 +493,12 @@ function getSidePoint(
 
 function isTFile(file: TAbstractFile | null): file is TFile {
   return Boolean(file && "extension" in file && !("children" in file));
+}
+
+function addImageData(ea: ExcalidrawAutomateApi, items: LibraryItem[]): void {
+  for (const { images } of items) {
+    if (images && ea.imagesDict) Object.assign(ea.imagesDict, images);
+  }
 }
 
 async function toArrayBuffer(pngResult: unknown): Promise<ArrayBuffer> {
@@ -1414,7 +1425,7 @@ export class ObsidianEaAdapter implements EaAdapter {
     if (wouldPrompt) {
       const raw = plugin?.getLegacyStencilLibrary?.() ?? settings?.library2;
       return {
-        items: parseLibrary(raw),
+        items: parseLibrary(raw).map((item) => resolveImages(item, undefined)),
         notice:
           "Excalidraw is waiting for the user to choose where to store their library, so only items from its old storage are listed.",
       };
@@ -1428,13 +1439,32 @@ export class ObsidianEaAdapter implements EaAdapter {
     }
     const raw = await plugin.getStencilLibrary();
     const sources = plugin.stencilLibraryManager?.itemSource;
-    return {
-      items: parseLibrary(raw, (id) => {
-        const path: unknown = sources instanceof Map ? sources.get(id) : undefined;
-        if (typeof path !== "string") return undefined;
-        return path.slice(path.lastIndexOf("/") + 1).replace(/\.excalidrawlib$/i, "");
-      }),
+    const pathOf = (id: string): string | undefined => {
+      const path: unknown = sources instanceof Map ? sources.get(id) : undefined;
+      return typeof path === "string" ? path : undefined;
     };
+    const items = parseLibrary(raw, (id) =>
+      pathOf(id)?.replace(/^.*\//, "").replace(/\.excalidrawlib$/i, ""),
+    );
+
+    const filesByPath = new Map<string, unknown>();
+    for (const path of new Set(items.filter(hasImages).map((item) => pathOf(item.id)))) {
+      if (path) filesByPath.set(path, await this.readLibraryImageData(path));
+    }
+    return {
+      items: items.map((item) => resolveImages(item, filesByPath.get(pathOf(item.id) ?? ""))),
+    };
+  }
+
+  /** Excalidraw drops a library file's `files` map when loading it, so read it here. */
+  private async readLibraryImageData(path: string): Promise<unknown> {
+    const file = this.app.vault.getFileByPath(path);
+    if (!file) return undefined;
+    try {
+      return (JSON.parse(await this.app.vault.cachedRead(file)) as { files?: unknown }).files;
+    } catch {
+      return undefined;
+    }
   }
 
   async renderLibraryPreview(items: LibraryItem[]): Promise<{ mimeType: string; data: string }> {
@@ -1450,6 +1480,7 @@ export class ObsidianEaAdapter implements EaAdapter {
         ea.addText(label.x, label.y, String(index + 1));
         ea.copyViewElementsToEAforEditing(elements as RawExcalidrawElement[]);
       });
+      addImageData(ea, items);
       const png = await ea.createPNG(
         undefined,
         1,
@@ -1499,10 +1530,12 @@ export class ObsidianEaAdapter implements EaAdapter {
           anchorId: copy.anchorId,
           elementIds: copy.elements.map((el) => el.id),
           bounds: copy.bounds,
+          ...(item.missingImages ? { missingImages: item.missingImages } : {}),
         };
       });
 
       ea.copyViewElementsToEAforEditing(added as RawExcalidrawElement[]);
+      addImageData(ea, input.placements.map(({ item }) => item));
       const committed = await ea.addElementsToView(false, true, true);
       if (!committed) {
         throw new EaAdapterError("COMMIT_FAILED", "Failed to add library items to Excalidraw view.");

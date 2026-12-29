@@ -69,7 +69,7 @@ If your client only supports `stdio` MCP servers, download `mcp-server.js` from 
 
 ### Notes on the personal library
 
-- Items that contain images cannot be inserted: Excalidraw libraries do not store the image data.
+- Excalidraw itself does not let you save images in a library. Library files made by other tools can carry them: if the file includes the image data (a `files` map, as in a normal drawing), the images are inserted and saved to your vault as attachments. Without that data, only the rest of the item is inserted, and the result says how many images are missing.
 - Items without a shape around them get an invisible rectangle, grouped with the item, so arrows can attach. Pass `addAnchors: false` to leave it out.
 
 ## Settings & security
