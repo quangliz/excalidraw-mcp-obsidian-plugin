@@ -279,6 +279,45 @@ describe("analyzeLayout", () => {
     });
   });
 
+  describe("grouped shapes", () => {
+    const shape = (id, x, groupIds) => ({
+      id, type: "rectangle", x, y: 0, width: 60, height: 60, groupIds,
+    });
+    const arrow = (id, startId, endId, groupIds = []) => ({
+      id, type: "arrow", x: 0, y: 30, width: 400, height: 0, groupIds,
+      points: [[0, 0], [400, 0]],
+      startBinding: { elementId: startId },
+      endBinding: { elementId: endId },
+    });
+    const types = (elements) => analyzeLayout(elements).map((w) => w.type);
+
+    it("ignores overlaps between the parts of one group, but not between groups", () => {
+      assert.deepEqual(types([shape("a", 0, ["g"]), shape("b", 30, ["g"])]), []);
+      assert.deepEqual(types([shape("a", 0, ["g"]), shape("b", 30, ["h"])]), ["shape_overlap"]);
+      assert.deepEqual(types([shape("a", 0, ["g"]), shape("b", 30, [])]), ["shape_overlap"]);
+    });
+
+    it("still reports overlaps inside a grouped diagram with bound arrows", () => {
+      const found = types([
+        shape("a", 0, ["g"]),
+        shape("b", 30, ["g"]),
+        arrow("e", "a", "b", ["g"]),
+      ]);
+      assert.ok(found.includes("shape_overlap"));
+    });
+
+    it("lets an arrow cross the group it is attached to, but not other shapes", () => {
+      const scene = (midGroup) => [
+        shape("start", 0, []),
+        shape("mid", 200, midGroup),
+        shape("target", 340, ["g"]),
+        arrow("e", "start", "target"),
+      ];
+      assert.deepEqual(types(scene(["g"])), []);
+      assert.deepEqual(types(scene([])), ["arrow_intersects_shape"]);
+    });
+  });
+
   describe("arrow_intersects_shape", () => {
     it("flags an arrow passing through an unrelated middle shape", () => {
       const elements = [

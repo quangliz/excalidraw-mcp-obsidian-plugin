@@ -297,6 +297,78 @@ export interface AddMermaidOutput {
   warnings?: LayoutWarning[];
 }
 
+export interface SearchLibraryItemsInput {
+  query?: string;
+  limit?: number;
+  offset?: number;
+  includePreview?: boolean;
+}
+
+export interface LibraryItemSummary {
+  itemId: string;
+  /** Null for items the user never named. */
+  name: string | null;
+  /** Library file the item comes from, when Excalidraw stores libraries in the vault. */
+  library?: string;
+  width: number;
+  height: number;
+  elementCount: number;
+  typeCounts: Partial<Record<string, number>>;
+  /** Text drawn inside the item, shortened. */
+  text?: string;
+  /** Number of the item's cell in the preview image. */
+  previewNumber?: number;
+  /** Set when the item cannot be inserted. */
+  unsupportedReason?: string;
+}
+
+export interface SearchLibraryItemsOutput {
+  items: LibraryItemSummary[];
+  totalMatched: number;
+  totalItems: number;
+  /** Items with neither a name nor text, which only a preview can identify. */
+  unlabeledItems: number;
+  notice?: string;
+  /** What to try next when a query matched nothing. */
+  hint?: string;
+  preview?: { mimeType: string; data: string };
+  previewError?: string;
+}
+
+export interface LibraryItemPlacement {
+  itemId: string;
+  x: number;
+  y: number;
+  /** Scales the item uniformly to this width. */
+  width?: number;
+}
+
+export interface InsertLibraryItemsInput extends SceneTargetInput {
+  items: LibraryItemPlacement[];
+  /** Default true. */
+  addAnchors?: boolean;
+  selectCreated?: boolean;
+  scrollToCreated?: boolean;
+}
+
+export interface InsertedLibraryItem {
+  itemId: string;
+  name: string | null;
+  groupId: string | null;
+  /** Element to pass to connect_elements, or null when no shape spans the item. */
+  anchorId: string | null;
+  elementIds: string[];
+  bounds: SceneBounds;
+}
+
+export interface InsertLibraryItemsOutput {
+  filePath: string;
+  inserted: InsertedLibraryItem[];
+  /** How to connect what was inserted. */
+  hint?: string;
+  warnings?: LayoutWarning[];
+}
+
 export type AlignmentMode =
   | "left"
   | "center"
@@ -387,6 +459,8 @@ export interface BridgeActionPayloads {
   delete_elements: { input: DeleteElementsInput; output: DeleteElementsOutput };
   connect_elements: { input: ConnectElementsInput; output: ConnectElementsOutput };
   add_mermaid: { input: AddMermaidInput; output: AddMermaidOutput };
+  search_library_items: { input: SearchLibraryItemsInput; output: SearchLibraryItemsOutput };
+  insert_library_items: { input: InsertLibraryItemsInput; output: InsertLibraryItemsOutput };
   align_elements: { input: AlignElementsInput; output: AlignElementsOutput };
   restack_elements: { input: RestackElementsInput; output: RestackElementsOutput };
   clear_scene: { input: ClearSceneInput; output: ClearSceneOutput };
