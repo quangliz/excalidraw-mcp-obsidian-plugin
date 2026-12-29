@@ -5,6 +5,7 @@ import { buildAntidianMcpServerDescriptor } from "../src/plugin/companion-descri
 import { collectBoundElementClosure, ObsidianEaAdapter } from "../src/plugin/ea-adapter.ts";
 import { createBridgeHandlers } from "../src/plugin/handlers.ts";
 import { computeRestackOrder } from "../src/plugin/restack-order.ts";
+import { MCP_TOOLS } from "../src/shared/mcp-tools.ts";
 
 function createMockAdapter(initialElements = []) {
   let nextId = 1;
@@ -680,7 +681,7 @@ describe("bridge server and handlers", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
     });
     const listJson = await listRes.json();
-    assert.equal(listJson.result.tools.length, 15);
+    assert.equal(listJson.result.tools.length, MCP_TOOLS.length);
     const walkSchema = (node) => {
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node)) {

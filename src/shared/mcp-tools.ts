@@ -331,6 +331,73 @@ export const MCP_TOOLS: McpToolSchema[] = [
     },
   },
   {
+    name: "search_library_items",
+    description:
+      "List or search the user's personal Excalidraw library (stencils they saved for reuse). Prefer these over drawing an equivalent icon from scratch. Many items have no name: when a query misses, call again without query and with includePreview: true to pick by sight.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description:
+            "Case-insensitive words that must all appear in the item's name, library file name, or text.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 50,
+          description: "Maximum items to return (default 24).",
+        },
+        offset: { type: "integer", minimum: 0, description: "Matches to skip, for paging." },
+        includePreview: {
+          type: "boolean",
+          description:
+            "Also return one PNG contact sheet of the returned items, numbered by previewNumber (default false).",
+        },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "insert_library_items",
+    description:
+      "Insert copies of personal library items into the drawing, each as one group, and return their element IDs, bounds, anchorId, and layoutWarnings. To draw arrows to or from items, call connect_elements with their anchorIds; arrows made with create_elements stay loose. Images inside items are saved to the vault as attachments; missingImages counts those the library has no data for. The library itself is never changed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        filePath: FILE_PATH_PROP,
+        items: {
+          type: "array",
+          minItems: 1,
+          maxItems: 100,
+          description: "Items to place. The same itemId may be repeated.",
+          items: {
+            type: "object",
+            properties: {
+              itemId: { type: "string", description: "itemId from search_library_items." },
+              x: { type: "number", description: "Left edge of the placed item." },
+              y: { type: "number", description: "Top edge of the placed item." },
+              width: {
+                type: "number",
+                exclusiveMinimum: 0,
+                description: "Scale the item uniformly to this width (default: original size).",
+              },
+            },
+            required: ["itemId", "x", "y"],
+          },
+        },
+        addAnchors: {
+          type: "boolean",
+          description:
+            "Add an invisible rectangle, grouped with the item, around items that have no shape spanning them, so every item has an anchorId (default true).",
+        },
+        selectCreated: { type: "boolean" },
+        scrollToCreated: { type: "boolean" },
+      },
+      required: ["items"],
+    },
+  },
+  {
     name: "align_elements",
     description:
       "Align or evenly distribute a list of elements (left, center, right, top, middle, bottom, distribute-horizontal, distribute-vertical).",

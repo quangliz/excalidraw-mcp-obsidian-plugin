@@ -26,17 +26,27 @@ import type {
   GetSceneInfoOutput,
   GetSelectedElementsInput,
   GetSelectedElementsOutput,
+  InsertLibraryItemsInput,
+  InsertLibraryItemsOutput,
   RestackDirection,
   RestackElementsInput,
   RestackElementsOutput,
   SceneBounds,
   SearchElementsInput,
   SearchElementsOutput,
+  SearchLibraryItemsInput,
+  SearchLibraryItemsOutput,
   SetViewInput,
   SetViewOutput,
   UpdateElementsInput,
   UpdateElementsOutput,
 } from "../shared/types.ts";
+import {
+  getUnsupportedReason,
+  isUnlabeled,
+  matchesQuery,
+  summarizeLibraryItem,
+} from "./library-items.ts";
 import type { EaAdapter, ElementPositionPatch, ExtendedExportImageInput } from "./ea-adapter.ts";
 
 export class BridgeActionError extends Error {
@@ -76,6 +86,14 @@ const VALID_RESTACK_DIRECTIONS = new Set<RestackDirection>([
   "forward",
   "backward",
 ]);
+
+const DEFAULT_LIBRARY_LIMIT = 24;
+const MAX_LIBRARY_LIMIT = 50;
+const MAX_LIBRARY_PLACEMENTS = 100;
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
 
 function normalizeAlignment(mode: string): AlignmentMode {
   if (mode === "centerX") return "center";
@@ -474,6 +492,110 @@ export function createBridgeHandlers(adapter: EaAdapter): BridgeHandlerMap {
         createdIds: result.createdIds,
         elements: result.createdElements,
         warnings,
+      };
+    },
+
+    async search_library_items(input: SearchLibraryItemsInput): Promise<SearchLibraryItemsOutput> {
+      const { items, notice } = await adapter.readLibrary();
+      const query = typeof input?.query === "string" ? input.query : "";
+      const matched = items.filter((item) => matchesQuery(item, query));
+      const offset = isFiniteNumber(input?.offset) ? Math.max(0, Math.floor(input.offset)) : 0;
+      const limit = isFiniteNumber(input?.limit)
+        ? Math.min(MAX_LIBRARY_LIMIT, Math.max(1, Math.floor(input.limit)))
+        : DEFAULT_LIBRARY_LIMIT;
+      const page = matched.slice(offset, offset + limit);
+
+      const unlabeledItems = items.filter(isUnlabeled).length;
+      const output: SearchLibraryItemsOutput = {
+        items: page.map(summarizeLibraryItem),
+        totalMatched: matched.length,
+        totalItems: items.length,
+        unlabeledItems,
+        ...(notice ? { notice } : {}),
+        ...(matched.length === 0 && unlabeledItems > 0
+          ? {
+              hint: `${unlabeledItems} library items have no name or text, so no query can find them. Call again without query and with includePreview: true to look at them.`,
+            }
+          : {}),
+      };
+
+      if (input?.includePreview && page.length > 0) {
+        try {
+          output.preview = await adapter.renderLibraryPreview(page);
+          output.items.forEach((item, index) => {
+            item.previewNumber = index + 1;
+          });
+        } catch (err) {
+          // The listing is still useful without its picture.
+          output.previewError = err instanceof Error ? err.message : String(err);
+        }
+      }
+      return output;
+    },
+
+    async insert_library_items(input: InsertLibraryItemsInput): Promise<InsertLibraryItemsOutput> {
+      if (!input || !Array.isArray(input.items) || input.items.length === 0) {
+        throw new BridgeActionError(
+          "INVALID_PARAMS",
+          "insert_library_items requires a non-empty items array.",
+        );
+      }
+      if (input.items.length > MAX_LIBRARY_PLACEMENTS) {
+        throw new BridgeActionError(
+          "INVALID_PARAMS",
+          `insert_library_items accepts at most ${MAX_LIBRARY_PLACEMENTS} items per call.`,
+        );
+      }
+
+      const { items: library } = await adapter.readLibrary();
+      const byId = new Map(library.map((item) => [item.id, item]));
+      // Resolve everything first, so a bad entry inserts nothing.
+      const placements = input.items.map((placement, index) => {
+        if (!isFiniteNumber(placement?.x) || !isFiniteNumber(placement.y)) {
+          throw new BridgeActionError("INVALID_PARAMS", `items[${index}] requires numeric x and y.`);
+        }
+        if (
+          placement.width !== undefined &&
+          !(isFiniteNumber(placement.width) && placement.width > 0)
+        ) {
+          throw new BridgeActionError(
+            "INVALID_PARAMS",
+            `items[${index}].width must be greater than 0.`,
+          );
+        }
+        const item = byId.get(placement.itemId);
+        if (!item) {
+          throw new BridgeActionError(
+            "NOT_FOUND",
+            `Library item "${String(placement.itemId)}" not found. Use an itemId from search_library_items.`,
+          );
+        }
+        const reason = getUnsupportedReason(item);
+        if (reason) {
+          throw new BridgeActionError(
+            "UNSUPPORTED_ITEM",
+            `Library item "${item.id}" cannot be inserted: ${reason}`,
+          );
+        }
+        return { item, placement };
+      });
+
+      const result = await adapter.insertLibraryItems({
+        filePath: input.filePath,
+        placements,
+        addAnchors: input.addAnchors !== false,
+        selectCreated: input.selectCreated,
+        scrollToCreated: input.scrollToCreated,
+      });
+      return {
+        filePath: result.filePath,
+        inserted: result.inserted,
+        ...(result.inserted.some((item) => item.anchorId)
+          ? {
+              hint: "To draw arrows to or from these items, call connect_elements with their anchorId as fromId/toId. Arrows from create_elements do not stay attached.",
+            }
+          : {}),
+        warnings: analyzeLayout(result.allElements),
       };
     },
 

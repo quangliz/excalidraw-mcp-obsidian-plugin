@@ -4,7 +4,7 @@ import type {
   LayoutWarning,
 } from "./types.ts";
 
-interface BBox {
+export interface BBox {
   x1: number;
   y1: number;
   x2: number;
@@ -14,6 +14,9 @@ interface BBox {
 }
 
 type Point = [number, number];
+
+/** Average width of the narrowest realistic text, as a share of its font size. */
+const MIN_CHAR_WIDTH = 0.25;
 
 const SHAPE_TYPES = new Set<ElementType>(["rectangle", "ellipse", "diamond"]);
 const OBSTACLE_SHAPE_TYPES = new Set<ElementType>([
@@ -32,7 +35,7 @@ const CONTAINER_TYPES = new Set<ElementType>([
   "embeddable",
 ]);
 
-function getElementBBox(el: ElementSnapshot): BBox {
+export function getElementBBox(el: ElementSnapshot): BBox {
   if ((el.type === "arrow" || el.type === "line") && el.points && el.points.length > 0) {
     let minX = Infinity;
     let minY = Infinity;
@@ -149,6 +152,20 @@ function estimateWrappedTextSize(
   };
 }
 
+/**
+ * Excalidraw stores `text` already wrapped, next to its measured size, so the
+ * size is trusted and never re-estimated from an average character width. This
+ * only spots a size too small for its text in any font, left over from an edit
+ * that did not re-measure it.
+ */
+function isTextSizeStale(el: ElementSnapshot, content: string, fontSize: number): boolean {
+  const lines = content.split(/\r?\n/);
+  const longestLine = Math.max(...lines.map((line) => line.length));
+  const minHeight = lines.length * fontSize;
+  const minWidth = longestLine * fontSize * MIN_CHAR_WIDTH;
+  return minHeight > el.height * 1.2 + 4 || minWidth > el.width * 1.2 + 4;
+}
+
 function segmentIntersectsRect(
   p1: Point,
   p2: Point,
@@ -220,7 +237,6 @@ function checkTextOverflow(
         }
         const containerBox = bboxById.get(container.id)!;
         const paddingTolerance = 2;
-        const innerPadding = 8;
 
         const exceedsBounds =
           textBox.width > containerBox.width - 2 ||
@@ -230,21 +246,7 @@ function checkTextOverflow(
           textBox.y1 < containerBox.y1 - paddingTolerance ||
           textBox.y2 > containerBox.y2 + paddingTolerance;
 
-        let exceedsHeuristic = false;
-        if (content.length > 0 && containerBox.width > 0 && containerBox.height > 0) {
-          const innerWidth = Math.max(containerBox.width - innerPadding * 2, fontSize);
-          const innerHeight = Math.max(containerBox.height - innerPadding, fontSize);
-          const { estimatedHeight, longestWordWidth } = estimateWrappedTextSize(
-            content,
-            fontSize,
-            innerWidth,
-          );
-          if (estimatedHeight > innerHeight + 4 || longestWordWidth > innerWidth + 4) {
-            exceedsHeuristic = true;
-          }
-        }
-
-        if (exceedsBounds || exceedsHeuristic) {
+        if (exceedsBounds || isTextSizeStale(el, content, fontSize)) {
           const severe =
             textBox.width > containerBox.width * 1.25 ||
             textBox.height > containerBox.height * 1.25;
@@ -257,15 +259,7 @@ function checkTextOverflow(
           });
         }
       } else if (content.length > 0 && textBox.width > 0 && textBox.height > 0) {
-        const { estimatedHeight, longestWordWidth } = estimateWrappedTextSize(
-          content,
-          fontSize,
-          textBox.width,
-        );
-        if (
-          estimatedHeight > textBox.height * 1.2 + 4 ||
-          longestWordWidth > textBox.width * 1.2 + 4
-        ) {
+        if (isTextSizeStale(el, content, fontSize)) {
           warnings.push({
             type: "text_overflow",
             severity: "warning",
@@ -343,9 +337,46 @@ function overlappingXPairs(boxes: BBox[]): [number, number][] {
   return pairs.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
 }
 
+/**
+ * Groups that act as one composite drawing (an icon or library item), whose
+ * shapes are meant to touch. A group holding an arrow bound to one of its own
+ * members is a grouped diagram instead (e.g. `add_mermaid` output), where
+ * overlaps are still worth reporting.
+ */
+function findCompositeGroups(
+  activeElements: ElementSnapshot[],
+  activeById: Map<string, ElementSnapshot>,
+): Set<string> {
+  const composite = new Set<string>();
+  for (const el of activeElements) {
+    for (const id of el.groupIds ?? []) composite.add(id);
+  }
+  for (const el of activeElements) {
+    if (el.type !== "arrow" || !el.groupIds?.length) continue;
+    for (const binding of [el.startBinding, el.endBinding]) {
+      const target = binding ? activeById.get(binding.elementId) : undefined;
+      for (const id of target?.groupIds ?? []) {
+        if (el.groupIds.includes(id)) composite.delete(id);
+      }
+    }
+  }
+  return composite;
+}
+
+function shareCompositeGroup(
+  a: ElementSnapshot | undefined,
+  b: ElementSnapshot,
+  compositeGroups: Set<string>,
+): boolean {
+  return Boolean(
+    a?.groupIds?.some((id) => compositeGroups.has(id) && b.groupIds?.includes(id)),
+  );
+}
+
 function checkShapeOverlap(
   activeElements: ElementSnapshot[],
   bboxById: Map<string, BBox>,
+  compositeGroups: Set<string>,
 ): LayoutWarning[] {
   const warnings: LayoutWarning[] = [];
   const shapes = activeElements.filter((el) => SHAPE_TYPES.has(el.type));
@@ -375,6 +406,7 @@ function checkShapeOverlap(
       if (boxContains(boxA, boxB) || boxContains(boxB, boxA)) {
         continue;
       }
+      if (shareCompositeGroup(a, b, compositeGroups)) continue;
 
       const interArea = iw * ih;
       const minArea = Math.min(areaA, areaB);
@@ -458,6 +490,7 @@ function checkArrows(
   activeElements: ElementSnapshot[],
   activeById: Map<string, ElementSnapshot>,
   bboxById: Map<string, BBox>,
+  compositeGroups: Set<string>,
 ): LayoutWarning[] {
   const warnings: LayoutWarning[] = [];
   const arrows = activeElements.filter((el) => el.type === "arrow");
@@ -520,6 +553,13 @@ function checkArrows(
       if (shape.id === startId || shape.id === endId || shape.id === arrow.frameId) {
         continue;
       }
+      // Reaching one part of a composite drawing may cross its other parts.
+      if (
+        shareCompositeGroup(startTarget, shape, compositeGroups) ||
+        shareCompositeGroup(endTarget, shape, compositeGroups)
+      ) {
+        continue;
+      }
 
       const shapeBox = bboxById.get(shape.id)!;
 
@@ -568,9 +608,11 @@ export function analyzeLayout(elements: ElementSnapshot[]): LayoutWarning[] {
     bboxById.set(el.id, getElementBBox(el));
   }
 
+  const compositeGroups = findCompositeGroups(activeElements, activeById);
+
   return [
     ...checkTextOverflow(activeElements, activeById, bboxById),
-    ...checkShapeOverlap(activeElements, bboxById),
-    ...checkArrows(activeElements, activeById, bboxById),
+    ...checkShapeOverlap(activeElements, bboxById, compositeGroups),
+    ...checkArrows(activeElements, activeById, bboxById, compositeGroups),
   ];
 }

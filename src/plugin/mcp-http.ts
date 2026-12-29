@@ -1,7 +1,11 @@
 import type { ServerResponse } from "node:http";
 import { MCP_TOOLS } from "../shared/mcp-tools.ts";
 import { validateVaultRelativePath, type BridgeAction } from "../shared/protocol.ts";
-import type { ExportImageOutput, LayoutWarning } from "../shared/types.ts";
+import type {
+  ExportImageOutput,
+  LayoutWarning,
+  SearchLibraryItemsOutput,
+} from "../shared/types.ts";
 import type { BridgeHandlerMap } from "./handlers.ts";
 
 interface JsonRpcRequest {
@@ -19,6 +23,7 @@ const MUTATING_WARNING_ACTIONS = new Set<string>([
   "delete_elements",
   "connect_elements",
   "add_mermaid",
+  "insert_library_items",
   "align_elements",
 ]);
 
@@ -271,6 +276,16 @@ export async function processMcpJsonRpcMessage(
           msg.id,
           formatExportToolResult(args, rawOutput as ExportImageOutput & Record<string, unknown>),
         );
+      }
+
+      if (name === "search_library_items") {
+        const { preview, ...listing } = rawOutput as SearchLibraryItemsOutput;
+        return makeRpcResult(msg.id, {
+          content: [
+            { type: "text", text: JSON.stringify(listing, null, 2) },
+            ...(preview ? [{ type: "image", data: preview.data, mimeType: preview.mimeType }] : []),
+          ],
+        });
       }
 
       const payload =

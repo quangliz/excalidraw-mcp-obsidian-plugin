@@ -14,6 +14,8 @@ export const BRIDGE_ACTIONS = [
   "delete_elements",
   "connect_elements",
   "add_mermaid",
+  "search_library_items",
+  "insert_library_items",
   "align_elements",
   "restack_elements",
   "clear_scene",

@@ -1,5 +1,16 @@
 import type { App, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
 import { validateVaultRelativePath } from "../shared/protocol.ts";
+import {
+  copyLibraryItem,
+  getItemWidth,
+  hasImages,
+  layoutContactSheet,
+  parseLibrary,
+  resolveImages,
+  type LibraryElement,
+  type LibraryImage,
+  type LibraryItem,
+} from "./library-items.ts";
 import { computeRestackOrder } from "./restack-order.ts";
 import type {
   AddMermaidInput,
@@ -16,6 +27,8 @@ import type {
   ExportImageInput,
   ExportImageOutput,
   GetSceneInfoOutput,
+  InsertedLibraryItem,
+  LibraryItemPlacement,
   RestackDirection,
   SetViewInput,
   SetViewOutput,
@@ -39,6 +52,14 @@ export interface ElementPositionPatch {
 export interface ExtendedExportImageInput extends ExportImageInput {
   includeBoundElements?: boolean;
   saveToVaultPath?: string;
+}
+
+export interface LibraryInsertRequest {
+  filePath?: string;
+  placements: { item: LibraryItem; placement: LibraryItemPlacement }[];
+  addAnchors?: boolean;
+  selectCreated?: boolean;
+  scrollToCreated?: boolean;
 }
 
 export interface EaAdapter {
@@ -83,6 +104,14 @@ export interface EaAdapter {
     filePath: string;
     createdIds: string[];
     createdElements: ElementSnapshot[];
+    allElements: ElementSnapshot[];
+  }>;
+  /** Reads the user's library without ever opening Excalidraw's migration prompt. */
+  readLibrary(): Promise<{ items: LibraryItem[]; notice?: string }>;
+  renderLibraryPreview(items: LibraryItem[]): Promise<{ mimeType: string; data: string }>;
+  insertLibraryItems(input: LibraryInsertRequest): Promise<{
+    filePath: string;
+    inserted: InsertedLibraryItem[];
     allElements: ElementSnapshot[];
   }>;
   applyElementPositions(
@@ -189,11 +218,30 @@ interface ExcalidrawViewLike {
   excalidrawAPI?: ExcalidrawImperativeApi;
 }
 
+/** The parts of the Excalidraw plugin that hold the user's library; none are public API. */
+interface ExcalidrawPluginLike {
+  settings?: {
+    library2?: unknown;
+    libraryMigrationStatus?: string;
+    libraryMigrationSnoozeUntil?: number;
+  };
+  getStencilLibrary?(): unknown;
+  getLegacyStencilLibrary?(): unknown;
+  /** Maps item IDs to the vault file they were loaded from. */
+  stencilLibraryManager?: { itemSource?: unknown };
+}
+
 interface ExcalidrawAutomateApi {
+  plugin?: ExcalidrawPluginLike;
+  /** Returns a separate instance with its own working set. */
+  getAPI?(view?: unknown): ExcalidrawAutomateApi;
+  destroy?(): void;
   targetView: ExcalidrawViewLike | null;
   style: Record<string, unknown>;
   canvas: { theme?: string; viewBackgroundColor?: string };
   elementsDict?: Record<string, RawExcalidrawElement>;
+  /** Image data committed or rendered along with `elementsDict`, by file ID. */
+  imagesDict?: Record<string, LibraryImage>;
   setView(view?: unknown, show?: boolean): ExcalidrawViewLike | null;
   clear(): void;
   reset(): void;
@@ -447,6 +495,29 @@ function isTFile(file: TAbstractFile | null): file is TFile {
   return Boolean(file && "extension" in file && !("children" in file));
 }
 
+function addImageData(ea: ExcalidrawAutomateApi, items: LibraryItem[]): void {
+  for (const { images } of items) {
+    if (images && ea.imagesDict) Object.assign(ea.imagesDict, images);
+  }
+}
+
+async function toArrayBuffer(pngResult: unknown): Promise<ArrayBuffer> {
+  if (pngResult && typeof (pngResult as Blob).arrayBuffer === "function") {
+    return (pngResult as Blob).arrayBuffer();
+  }
+  if (pngResult instanceof ArrayBuffer) return pngResult;
+  if (ArrayBuffer.isView(pngResult)) {
+    return pngResult.buffer.slice(
+      pngResult.byteOffset,
+      pngResult.byteOffset + pngResult.byteLength,
+    ) as ArrayBuffer;
+  }
+  throw new EaAdapterError(
+    "EXPORT_FAILED",
+    "ExcalidrawAutomate.createPNG did not return a Blob or binary buffer.",
+  );
+}
+
 // Excalidraw stores light-theme colors and inverts them when rendering in dark
 // theme, so the default stroke must not depend on the current theme: a stored
 // white stroke renders dark on a dark canvas and white-on-white in light theme.
@@ -614,12 +685,7 @@ export class ObsidianEaAdapter implements EaAdapter {
     }
   }
 
-  private resolveView(filePath?: string): {
-    ea: ExcalidrawAutomateApi;
-    view: ExcalidrawViewLike;
-    filePath: string;
-    title: string;
-  } {
+  private requireEa(): ExcalidrawAutomateApi {
     const ea = this.getEa();
     if (!ea) {
       throw new EaAdapterError(
@@ -627,7 +693,16 @@ export class ObsidianEaAdapter implements EaAdapter {
         "Excalidraw plugin is not loaded (window.ExcalidrawAutomate is missing). Enable the Excalidraw community plugin first.",
       );
     }
+    return ea;
+  }
 
+  private resolveView(filePath?: string): {
+    ea: ExcalidrawAutomateApi;
+    view: ExcalidrawViewLike;
+    filePath: string;
+    title: string;
+  } {
+    const ea = this.requireEa();
     const leaves: WorkspaceLeaf[] = this.app.workspace.getLeavesOfType("excalidraw");
     let view: ExcalidrawViewLike | null = null;
 
@@ -1337,6 +1412,149 @@ export class ObsidianEaAdapter implements EaAdapter {
     }
   }
 
+  async readLibrary(): Promise<{ items: LibraryItem[]; notice?: string }> {
+    const plugin = this.requireEa().plugin;
+    const settings = plugin?.settings;
+
+    // Until the user decides where Excalidraw should keep libraries, asking it
+    // for them opens a modal and waits. Read the old storage directly instead.
+    const status = settings?.libraryMigrationStatus;
+    const wouldPrompt =
+      status === "pending" ||
+      (status === "later" && Date.now() >= (settings?.libraryMigrationSnoozeUntil ?? 0));
+    if (wouldPrompt) {
+      const raw = plugin?.getLegacyStencilLibrary?.() ?? settings?.library2;
+      return {
+        items: parseLibrary(raw).map((item) => resolveImages(item, undefined)),
+        notice:
+          "Excalidraw is waiting for the user to choose where to store their library, so only items from its old storage are listed.",
+      };
+    }
+
+    if (typeof plugin?.getStencilLibrary !== "function") {
+      throw new EaAdapterError(
+        "LIBRARY_UNAVAILABLE",
+        "This version of the Excalidraw plugin does not expose its library. Update the Excalidraw community plugin.",
+      );
+    }
+    const raw = await plugin.getStencilLibrary();
+    const sources = plugin.stencilLibraryManager?.itemSource;
+    const pathOf = (id: string): string | undefined => {
+      const path: unknown = sources instanceof Map ? sources.get(id) : undefined;
+      return typeof path === "string" ? path : undefined;
+    };
+    const items = parseLibrary(raw, (id) =>
+      pathOf(id)?.replace(/^.*\//, "").replace(/\.excalidrawlib$/i, ""),
+    );
+
+    const filesByPath = new Map<string, unknown>();
+    for (const path of new Set(items.filter(hasImages).map((item) => pathOf(item.id)))) {
+      if (path) filesByPath.set(path, await this.readLibraryImageData(path));
+    }
+    return {
+      items: items.map((item) => resolveImages(item, filesByPath.get(pathOf(item.id) ?? ""))),
+    };
+  }
+
+  /** Excalidraw drops a library file's `files` map when loading it, so read it here. */
+  private async readLibraryImageData(path: string): Promise<unknown> {
+    const file = this.app.vault.getFileByPath(path);
+    if (!file) return undefined;
+    try {
+      return (JSON.parse(await this.app.vault.cachedRead(file)) as { files?: unknown }).files;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async renderLibraryPreview(items: LibraryItem[]): Promise<{ mimeType: string; data: string }> {
+    const shared = this.requireEa();
+    // Rendering is slow; a separate instance keeps it out of concurrent edits.
+    const own = shared.getAPI?.();
+    const ea = own ?? shared;
+    try {
+      ea.reset();
+      resetEaStyle(ea);
+      ea.canvas.viewBackgroundColor = "#ffffff";
+      layoutContactSheet(items).forEach(({ label, elements }, index) => {
+        ea.addText(label.x, label.y, String(index + 1));
+        ea.copyViewElementsToEAforEditing(elements as RawExcalidrawElement[]);
+      });
+      addImageData(ea, items);
+      const png = await ea.createPNG(
+        undefined,
+        1,
+        ea.getExportSettings(true, true),
+        ea.getEmbeddedFilesLoader(false),
+        "light",
+        16,
+      );
+      const data = Buffer.from(await toArrayBuffer(png)).toString("base64");
+      return { mimeType: "image/png", data };
+    } finally {
+      if (own?.destroy) own.destroy();
+      else ea.clear();
+    }
+  }
+
+  async insertLibraryItems(input: LibraryInsertRequest): Promise<{
+    filePath: string;
+    inserted: InsertedLibraryItem[];
+    allElements: ElementSnapshot[];
+  }> {
+    const { ea, filePath } = this.resolveView(input.filePath);
+    ea.reset();
+
+    try {
+      const taken = new Set((ea.getViewElements() ?? []).map((el) => el.id));
+      const added: LibraryElement[] = [];
+      const inserted = input.placements.map(({ item, placement }): InsertedLibraryItem => {
+        const itemWidth = getItemWidth(item);
+        const copy = copyLibraryItem(
+          item,
+          {
+            x: placement.x,
+            y: placement.y,
+            ...(placement.width !== undefined && itemWidth > 0
+              ? { scale: placement.width / itemWidth }
+              : {}),
+          },
+          { addAnchor: input.addAnchors, isIdTaken: (id) => taken.has(id) },
+        );
+        for (const el of copy.elements) taken.add(el.id);
+        added.push(...copy.elements);
+        return {
+          itemId: item.id,
+          name: item.name,
+          groupId: copy.groupId,
+          anchorId: copy.anchorId,
+          elementIds: copy.elements.map((el) => el.id),
+          bounds: copy.bounds,
+          ...(item.missingImages ? { missingImages: item.missingImages } : {}),
+        };
+      });
+
+      ea.copyViewElementsToEAforEditing(added as RawExcalidrawElement[]);
+      addImageData(ea, input.placements.map(({ item }) => item));
+      const committed = await ea.addElementsToView(false, true, true);
+      if (!committed) {
+        throw new EaAdapterError("COMMIT_FAILED", "Failed to add library items to Excalidraw view.");
+      }
+
+      const addedIds = new Set(added.map((el) => el.id));
+      if (input.selectCreated) ea.selectElementsInView([...addedIds]);
+      if (input.scrollToCreated) {
+        const rawAdded = (ea.getViewElements() ?? []).filter((el) => addedIds.has(el.id));
+        if (rawAdded.length > 0) {
+          ea.viewZoomToElements(Boolean(input.selectCreated), rawAdded, 0.08);
+        }
+      }
+      return { filePath, inserted, allElements: this.readAllSnapshots(ea, false) };
+    } finally {
+      ea.clear();
+    }
+  }
+
   async applyElementPositions(
     filePath: string | undefined,
     patches: ElementPositionPatch[],
@@ -1480,23 +1698,7 @@ export class ObsidianEaAdapter implements EaAdapter {
           padding,
         );
 
-        let arrayBuf: ArrayBuffer;
-        if (pngResult && typeof (pngResult as Blob).arrayBuffer === "function") {
-          arrayBuf = await (pngResult as Blob).arrayBuffer();
-        } else if (pngResult instanceof ArrayBuffer) {
-          arrayBuf = pngResult;
-        } else if (ArrayBuffer.isView(pngResult)) {
-          arrayBuf = pngResult.buffer.slice(
-            pngResult.byteOffset,
-            pngResult.byteOffset + pngResult.byteLength,
-          ) as ArrayBuffer;
-        } else {
-          throw new EaAdapterError(
-            "EXPORT_FAILED",
-            "ExcalidrawAutomate.createPNG did not return a Blob or binary buffer.",
-          );
-        }
-
+        const arrayBuf = await toArrayBuffer(pngResult);
         const base64 = Buffer.from(arrayBuf).toString("base64");
         if (savePath !== undefined) {
           await this.writeVaultBinary(ea, savePath, arrayBuf);

@@ -7,6 +7,7 @@ Let AI assistants create, edit, align, layout-check, and visually inspect your *
 ## What you can do
 
 - **Draw and edit diagrams** — create or update shapes, text labels, frames, lines, arrows, and Mermaid diagrams directly on your open Excalidraw board.
+- **Reuse your personal library** — find the stencils you saved in Excalidraw (by name, text, or a preview image for unnamed ones) and place copies of them in a drawing, ready to connect with arrows. Your library itself is never changed.
 - **Automatic layout checks** — every edit checks for overlapping shapes, text overflowing its container, arrows cutting across unrelated boxes, and disconnected arrows.
 - **Visual verification** — export the whole board or specific elements as PNG/SVG so vision-capable AI assistants can inspect the rendered diagram, or save images straight into your vault for Markdown embeds.
 - **Arrange and clean up** — align, evenly distribute, restack z-order, pan/zoom the viewport, and search elements by text, type, frame, or group.
@@ -62,8 +63,14 @@ If your client only supports `stdio` MCP servers, download `mcp-server.js` from 
 | :--- | :--- |
 | **Inspect** | `get_scene_info`, `get_elements`, `search_elements`, `get_selected_elements`, `set_view` |
 | **Draw & Edit** | `create_elements`, `update_elements`, `delete_elements`, `connect_elements`, `add_mermaid` |
+| **Personal library** | `search_library_items` (optional preview image), `insert_library_items` |
 | **Arrange** | `align_elements`, `restack_elements`, `clear_scene` |
 | **Verify & Export** | `check_layout`, `export_image` (PNG image block or SVG, optional `saveToVaultPath`) |
+
+### Notes on the personal library
+
+- Excalidraw itself does not let you save images in a library. Library files made by other tools can carry them: if the file includes the image data (a `files` map, as in a normal drawing), the images are inserted and saved to your vault as attachments. Without that data, only the rest of the item is inserted, and the result says how many images are missing.
+- Items without a shape around them get an invisible rectangle, grouped with the item, so arrows can attach. Pass `addAnchors: false` to leave it out.
 
 ## Settings & security
 
