@@ -342,6 +342,11 @@ export const MCP_TOOLS: McpToolSchema[] = [
           description:
             "Case-insensitive words that must all appear in the item's name, library file name, or text.",
         },
+        library: {
+          type: "string",
+          description:
+            "Only items from library files whose name contains this. The result's libraries field lists them all.",
+        },
         limit: {
           type: "integer",
           minimum: 1,

@@ -299,6 +299,8 @@ export interface AddMermaidOutput {
 
 export interface SearchLibraryItemsInput {
   query?: string;
+  /** Part of a library file's name. */
+  library?: string;
   limit?: number;
   offset?: number;
   includePreview?: boolean;
@@ -330,6 +332,8 @@ export interface SearchLibraryItemsOutput {
   totalItems: number;
   /** Items with neither a name nor text, which only a preview can identify. */
   unlabeledItems: number;
+  /** Items per library file, whatever the query matched. */
+  libraries?: Record<string, number>;
   notice?: string;
   /** What to try next when a query matched nothing. */
   hint?: string;

@@ -222,6 +222,8 @@ interface ExcalidrawViewLike {
 interface ExcalidrawPluginLike {
   settings?: {
     library2?: unknown;
+    /** "vault" or "data-json"; absent in versions that only had the latter. */
+    libraryStorageMode?: string;
     libraryMigrationStatus?: string;
     libraryMigrationSnoozeUntil?: number;
   };
@@ -493,6 +495,20 @@ function getSidePoint(
 
 function isTFile(file: TAbstractFile | null): file is TFile {
   return Boolean(file && "extension" in file && !("children" in file));
+}
+
+/**
+ * Brings old-format elements up to date with Excalidraw's own upgrade, which it
+ * exposes globally. Items must already have IDs: the upgrade gives those without
+ * one a random ID, so an ID from a search would be gone by the time of an insert.
+ */
+function upgradeLibraryItems(items: LibraryItem[]): LibraryItem[] {
+  const lib = (globalThis as {
+    ExcalidrawLib?: { restoreLibraryItems?(items: unknown[], status: string): unknown };
+  }).ExcalidrawLib;
+  return lib?.restoreLibraryItems
+    ? parseLibrary(lib.restoreLibraryItems(items, "unpublished"))
+    : items;
 }
 
 function addImageData(ea: ExcalidrawAutomateApi, items: LibraryItem[]): void {
@@ -1425,7 +1441,7 @@ export class ObsidianEaAdapter implements EaAdapter {
     if (wouldPrompt) {
       const raw = plugin?.getLegacyStencilLibrary?.() ?? settings?.library2;
       return {
-        items: parseLibrary(raw).map((item) => resolveImages(item, undefined)),
+        items: upgradeLibraryItems(parseLibrary(raw)).map((item) => resolveImages(item, undefined)),
         notice:
           "Excalidraw is waiting for the user to choose where to store their library, so only items from its old storage are listed.",
       };
@@ -1436,6 +1452,12 @@ export class ObsidianEaAdapter implements EaAdapter {
         "LIBRARY_UNAVAILABLE",
         "This version of the Excalidraw plugin does not expose its library. Update the Excalidraw community plugin.",
       );
+    }
+    if (settings?.libraryStorageMode !== "vault") {
+      const raw = plugin.getLegacyStencilLibrary?.() ?? (await plugin.getStencilLibrary());
+      return {
+        items: upgradeLibraryItems(parseLibrary(raw)).map((item) => resolveImages(item, undefined)),
+      };
     }
     const raw = await plugin.getStencilLibrary();
     const sources = plugin.stencilLibraryManager?.itemSource;

@@ -15,6 +15,16 @@ export interface BBox {
 
 type Point = [number, number];
 
+/**
+ * `customData` flag on arrows that came inside a library item. They are part of
+ * the icon's artwork, not connections of the diagram, so checks skip them.
+ */
+export const LIBRARY_ARTWORK_KEY = "mcpLibraryArtwork";
+
+function isArtworkArrow(el: ElementSnapshot): boolean {
+  return el.type === "arrow" && el.customData?.[LIBRARY_ARTWORK_KEY] === true;
+}
+
 /** Average width of the narrowest realistic text, as a share of its font size. */
 const MIN_CHAR_WIDTH = 0.25;
 
@@ -352,7 +362,7 @@ function findCompositeGroups(
     for (const id of el.groupIds ?? []) composite.add(id);
   }
   for (const el of activeElements) {
-    if (el.type !== "arrow" || !el.groupIds?.length) continue;
+    if (el.type !== "arrow" || isArtworkArrow(el) || !el.groupIds?.length) continue;
     for (const binding of [el.startBinding, el.endBinding]) {
       const target = binding ? activeById.get(binding.elementId) : undefined;
       for (const id of target?.groupIds ?? []) {
@@ -493,7 +503,7 @@ function checkArrows(
   compositeGroups: Set<string>,
 ): LayoutWarning[] {
   const warnings: LayoutWarning[] = [];
-  const arrows = activeElements.filter((el) => el.type === "arrow");
+  const arrows = activeElements.filter((el) => el.type === "arrow" && !isArtworkArrow(el));
   const obstacles = activeElements.filter((el) => OBSTACLE_SHAPE_TYPES.has(el.type));
   const obstacleIndex = new ObstacleIndex(obstacles.map((el) => bboxById.get(el.id)!));
 

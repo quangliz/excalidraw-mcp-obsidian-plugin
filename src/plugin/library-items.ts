@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { getElementBBox } from "../shared/layout.ts";
+import { getElementBBox, LIBRARY_ARTWORK_KEY } from "../shared/layout.ts";
 import type {
   ElementSnapshot,
   LibraryItemSummary,
@@ -191,6 +191,17 @@ export function matchesQuery(item: LibraryItem, query: string): boolean {
   return words.every((word) => haystack.includes(word));
 }
 
+export function isInLibrary(item: LibraryItem, library: string): boolean {
+  return (item.library ?? "").toLowerCase().includes(library.trim().toLowerCase());
+}
+
+/** Number of items per library file, for items that come from one. */
+export function countByLibrary(items: LibraryItem[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const { library } of items) if (library) counts[library] = (counts[library] ?? 0) + 1;
+  return counts;
+}
+
 export function summarizeLibraryItem(item: LibraryItem): LibraryItemSummary {
   const bounds = getBounds(item.elements);
   const typeCounts: Partial<Record<string, number>> = {};
@@ -331,6 +342,9 @@ export function copyLibraryItem(
     if ("endBinding" in el) el.endBinding = mapBinding(el.endBinding);
     // Excalidraw rebuilds text from rawText, which library items carry as "".
     if (el.type === "text") el.rawText ||= el.originalText || el.text;
+    if (el.type === "arrow") {
+      el.customData = { ...(el.customData as object | undefined), [LIBRARY_ARTWORK_KEY]: true };
+    }
     // Stacking order comes from the array; a foreign fractional index would clash.
     delete el.index;
     return el;
