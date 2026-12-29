@@ -11,6 +11,7 @@ import {
   SHEET_CELL_SIZE,
   summarizeLibraryItem,
 } from "../src/plugin/library-items.ts";
+import { analyzeLayout } from "../src/shared/layout.ts";
 import { processMcpJsonRpcMessage } from "../src/plugin/mcp-http.ts";
 
 const rect = (id, x, y, width, height, extra = {}) => ({
@@ -178,7 +179,7 @@ describe("library tools", () => {
     let scene = [rect("existing", 1000, 1000, 50, 50)];
     const calls = { stencil: 0, destroyed: 0, sheet: null, images: null };
     const plugin = {
-      settings: { libraryMigrationStatus: "not-required", ...settings },
+      settings: { libraryMigrationStatus: "not-required", libraryStorageMode: "vault", ...settings },
       async getStencilLibrary() {
         calls.stencil++;
         return { type: "excalidrawlib", version: 2, libraryItems };
@@ -249,6 +250,9 @@ describe("library tools", () => {
     assert.equal(found.hint, undefined);
     const missed = await handlers.search_library_items({ query: "user" });
     assert.match(missed.hint, /^1 library items .*includePreview: true/);
+    assert.deepEqual(all.libraries, { "My icons": 1 });
+    const inFile = await handlers.search_library_items({ library: "my ICONS" });
+    assert.deepEqual(inFile.items.map((i) => i.itemId), ["server"]);
     const page = await handlers.search_library_items({ limit: 1, offset: 1 });
     assert.deepEqual(page.items.map((i) => i.itemId), ["icon"]);
   });
@@ -294,6 +298,27 @@ describe("library tools", () => {
     assert.equal(snoozed.calls.stencil, 1);
   });
 
+  it("keeps item IDs stable for old-format libraries kept in Excalidraw's settings", async () => {
+    const { handlers, plugin, getScene } = createEnv({ settings: { libraryStorageMode: "data-json" } });
+    const old = { id: "d", type: "draw", x: 0, y: 0, width: 9, height: 9, points: [[0, 0], [9, 9]] };
+    plugin.getLegacyStencilLibrary = () => ({ library: [[old]] });
+    // Excalidraw's upgrade invents an ID for items without one, and renames old types.
+    globalThis.ExcalidrawLib = {
+      restoreLibraryItems: (items) => items.map((item) => ({
+        ...item,
+        id: item.id || crypto.randomUUID(),
+        elements: item.elements.map((el) => ({ ...el, type: el.type === "draw" ? "line" : el.type })),
+      })),
+    };
+    try {
+      const { items } = await handlers.search_library_items({});
+      await handlers.insert_library_items({ items: [{ itemId: items[0].itemId, x: 0, y: 0 }], addAnchors: false });
+      assert.equal(getScene().at(-1).type, "line");
+    } finally {
+      delete globalThis.ExcalidrawLib;
+    }
+  });
+
   it("explains when Excalidraw does not expose the library", async () => {
     const { handlers, plugin } = createEnv();
     delete plugin.getStencilLibrary;
@@ -337,6 +362,16 @@ describe("library tools", () => {
       assert.deepEqual(bare.images, {});
       assert.equal(bare.res.inserted[0].missingImages, 2);
     }
+  });
+
+  it("does not report arrows that are part of an item's artwork", async () => {
+    const { handlers, getScene } = createEnv();
+    const res = await handlers.insert_library_items({ items: [{ itemId: "server", x: 0, y: 0 }] });
+    const arrowWarnings = (warnings) => warnings.map((w) => w.type).filter((type) => /arrow/.test(type));
+    assert.deepEqual(arrowWarnings(res.warnings), []);
+    // The same loose arrow is still a problem when it belongs to the diagram.
+    const drawn = getScene().map((el) => ({ ...el, customData: undefined }));
+    assert.ok(arrowWarnings(analyzeLayout(drawn)).includes("disconnected_arrow"));
   });
 
   it("adds no anchor rectangle when addAnchors is false", async () => {

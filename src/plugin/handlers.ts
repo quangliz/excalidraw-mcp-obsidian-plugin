@@ -45,6 +45,8 @@ import {
   getUnsupportedReason,
   isUnlabeled,
   matchesQuery,
+  countByLibrary,
+  isInLibrary,
   summarizeLibraryItem,
 } from "./library-items.ts";
 import type { EaAdapter, ElementPositionPatch, ExtendedExportImageInput } from "./ea-adapter.ts";
@@ -498,7 +500,10 @@ export function createBridgeHandlers(adapter: EaAdapter): BridgeHandlerMap {
     async search_library_items(input: SearchLibraryItemsInput): Promise<SearchLibraryItemsOutput> {
       const { items, notice } = await adapter.readLibrary();
       const query = typeof input?.query === "string" ? input.query : "";
-      const matched = items.filter((item) => matchesQuery(item, query));
+      const library = typeof input?.library === "string" ? input.library : "";
+      const matched = items.filter(
+        (item) => matchesQuery(item, query) && isInLibrary(item, library),
+      );
       const offset = isFiniteNumber(input?.offset) ? Math.max(0, Math.floor(input.offset)) : 0;
       const limit = isFiniteNumber(input?.limit)
         ? Math.min(MAX_LIBRARY_LIMIT, Math.max(1, Math.floor(input.limit)))
@@ -506,11 +511,13 @@ export function createBridgeHandlers(adapter: EaAdapter): BridgeHandlerMap {
       const page = matched.slice(offset, offset + limit);
 
       const unlabeledItems = items.filter(isUnlabeled).length;
+      const libraries = countByLibrary(items);
       const output: SearchLibraryItemsOutput = {
         items: page.map(summarizeLibraryItem),
         totalMatched: matched.length,
         totalItems: items.length,
         unlabeledItems,
+        ...(Object.keys(libraries).length > 0 ? { libraries } : {}),
         ...(notice ? { notice } : {}),
         ...(matched.length === 0 && unlabeledItems > 0
           ? {
