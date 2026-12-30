@@ -40,7 +40,7 @@ Authorization: Bearer <your-token>
 
 ### Using with stdio MCP clients (Claude Desktop, Antigravity CLI, etc.)
 
-If your client only supports `stdio` MCP servers, download `mcp-server.js` from the [GitHub Releases](https://github.com/quangliz/excalidraw-mcp-obsidian-plugin/releases) page (requires Node.js 18+) and add:
+If your client only supports `stdio` MCP servers, download [`mcp-server.js`](https://github.com/quangliz/excalidraw-mcp-obsidian-plugin/releases/download/0.4.0/mcp-server.js) from release 0.4.0 (requires Node.js 18+; the file has not changed since) and add:
 
 ```json
 {
