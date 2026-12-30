@@ -225,7 +225,9 @@ export function summarizeLibraryItem(item: LibraryItem): LibraryItemSummary {
 }
 
 function scalePoint(value: unknown, scale: number): unknown {
-  return Array.isArray(value) ? value.map((n) => (typeof n === "number" ? n * scale : n)) : value;
+  return Array.isArray(value)
+    ? value.map((n: unknown) => (typeof n === "number" ? n * scale : n))
+    : value;
 }
 
 /** Scales an element's geometry in place around the origin. */

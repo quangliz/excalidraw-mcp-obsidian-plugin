@@ -324,13 +324,13 @@ function overlappingXPairs(boxes: BBox[]): [number, number][] {
   boxes.forEach((box, i) => {
     (Number.isFinite(box.x1) && Number.isFinite(box.x2) ? finite : other).push(i);
   });
-  finite.sort((a, b) => boxes[a]!.x1 - boxes[b]!.x1);
+  finite.sort((a, b) => boxes[a].x1 - boxes[b].x1);
   let open: number[] = [];
   for (const i of finite) {
-    const x1 = boxes[i]!.x1;
-    open = open.filter((k) => boxes[k]!.x2 - x1 > 4);
+    const x1 = boxes[i].x1;
+    open = open.filter((k) => boxes[k].x2 - x1 > 4);
     for (const k of open) {
-      if (Math.min(boxes[k]!.x2, boxes[i]!.x2) - x1 > 4) {
+      if (Math.min(boxes[k].x2, boxes[i].x2) - x1 > 4) {
         pairs.push(k < i ? [k, i] : [i, k]);
       }
     }
@@ -462,9 +462,9 @@ class ObstacleIndex {
         this.always.push(i);
       }
     });
-    finite.sort((a, b) => boxes[a]!.x1 - boxes[b]!.x1);
+    finite.sort((a, b) => boxes[a].x1 - boxes[b].x1);
     this.sorted = finite;
-    this.sortedX1 = finite.map((i) => boxes[i]!.x1);
+    this.sortedX1 = finite.map((i) => boxes[i].x1);
     this.widest = widest;
   }
 
@@ -474,9 +474,9 @@ class ObstacleIndex {
     }
     const out = [...this.always];
     const from = lowerBound(this.sortedX1, minX - this.widest);
-    for (let k = from; k < this.sorted.length && this.sortedX1[k]! <= maxX; k++) {
-      const i = this.sorted[k]!;
-      const box = this.boxes[i]!;
+    for (let k = from; k < this.sorted.length && this.sortedX1[k] <= maxX; k++) {
+      const i = this.sorted[k];
+      const box = this.boxes[i];
       if (box.x2 < minX || box.y2 < minY || box.y1 > maxY) continue;
       out.push(i);
     }
@@ -490,7 +490,7 @@ function lowerBound(values: number[], target: number): number {
   let hi = values.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (values[mid]! < target) lo = mid + 1;
+    if (values[mid] < target) lo = mid + 1;
     else hi = mid;
   }
   return lo;
@@ -559,7 +559,7 @@ function checkArrows(
     }
 
     for (const index of obstacleIndex.candidates(pMinX, pMinY, pMaxX, pMaxY)) {
-      const shape = obstacles[index]!;
+      const shape = obstacles[index];
       if (shape.id === startId || shape.id === endId || shape.id === arrow.frameId) {
         continue;
       }
