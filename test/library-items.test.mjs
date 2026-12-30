@@ -14,6 +14,9 @@ import {
 import { analyzeLayout } from "../src/shared/layout.ts";
 import { processMcpJsonRpcMessage } from "../src/plugin/mcp-http.ts";
 
+// In Obsidian `window` is the global object; Node has none.
+globalThis.window ??= globalThis;
+
 const rect = (id, x, y, width, height, extra = {}) => ({
   id, type: "rectangle", x, y, width, height, angle: 0, groupIds: [], ...extra,
 });
@@ -229,7 +232,9 @@ describe("library tools", () => {
     const app = {
       workspace: { getLeavesOfType: () => [{ view }] },
       vault: {
-        getFileByPath: (path) => (path in vaultFiles ? { path } : null),
+        // Only what Obsidian 1.5.0 (minAppVersion) has: no getFileByPath.
+        getAbstractFileByPath: (path) =>
+          path in vaultFiles ? { path, extension: "excalidrawlib" } : null,
         cachedRead: async (file) => vaultFiles[file.path],
       },
     };
@@ -303,7 +308,7 @@ describe("library tools", () => {
     const old = { id: "d", type: "draw", x: 0, y: 0, width: 9, height: 9, points: [[0, 0], [9, 9]] };
     plugin.getLegacyStencilLibrary = () => ({ library: [[old]] });
     // Excalidraw's upgrade invents an ID for items without one, and renames old types.
-    globalThis.ExcalidrawLib = {
+    window.ExcalidrawLib = {
       restoreLibraryItems: (items) => items.map((item) => ({
         ...item,
         id: item.id || crypto.randomUUID(),
@@ -315,7 +320,7 @@ describe("library tools", () => {
       await handlers.insert_library_items({ items: [{ itemId: items[0].itemId, x: 0, y: 0 }], addAnchors: false });
       assert.equal(getScene().at(-1).type, "line");
     } finally {
-      delete globalThis.ExcalidrawLib;
+      delete window.ExcalidrawLib;
     }
   });
 

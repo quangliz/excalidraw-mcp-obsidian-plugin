@@ -404,7 +404,7 @@ export function collectBoundElementClosure(
 
   // Index-based dequeue: `shift()` would copy the queue on every step.
   for (let head = 0; head < queue.length; head++) {
-    const currentId = queue[head]!;
+    const currentId = queue[head];
     const current = byId.get(currentId);
     if (!current) continue;
 
@@ -503,7 +503,7 @@ function isTFile(file: TAbstractFile | null): file is TFile {
  * one a random ID, so an ID from a search would be gone by the time of an insert.
  */
 function upgradeLibraryItems(items: LibraryItem[]): LibraryItem[] {
-  const lib = (globalThis as {
+  const lib = (window as unknown as {
     ExcalidrawLib?: { restoreLibraryItems?(items: unknown[], status: string): unknown };
   }).ExcalidrawLib;
   return lib?.restoreLibraryItems
@@ -1480,8 +1480,9 @@ export class ObsidianEaAdapter implements EaAdapter {
 
   /** Excalidraw drops a library file's `files` map when loading it, so read it here. */
   private async readLibraryImageData(path: string): Promise<unknown> {
-    const file = this.app.vault.getFileByPath(path);
-    if (!file) return undefined;
+    // Not getFileByPath: Obsidian only has it from 1.5.7 on.
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!isTFile(file)) return undefined;
     try {
       return (JSON.parse(await this.app.vault.cachedRead(file)) as { files?: unknown }).files;
     } catch {
